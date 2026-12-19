@@ -3,7 +3,7 @@ import { $, esc, money, api, toast, when } from './common.js';
 let data, q = '', stage = '';
 
 function login() {
-  $('#app').innerHTML = `<div class="wrap stack" style="max-width:400px"><h1>Billit team</h1><form class="card stack">
+  $('#app').innerHTML = `<div class="wrap stack" style="max-width:400px"><img class="logo" src="/logo.svg" alt="Billit"><h1>Team login</h1><form class="card stack">
     <label>Password<input type="password" name="password" required autocomplete="current-password"></label><p class="error" role="alert" hidden></p><button class="primary full">Log in</button></form></div>`;
   $('form').onsubmit = async e => {
     e.preventDefault();

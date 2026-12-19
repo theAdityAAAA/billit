@@ -12,7 +12,7 @@ try {
     <table>${o.lines.map(l => `<tr><td>${lineText(l)}${l.note ? `<br>“${esc(l.note)}”` : ''}</td><td class="r num">${money(l.price * l.qty)}</td></tr>`).join('')}
       <tr><td><b>Total</b></td><td class="r num"><b>${money(o.total)}</b></td></tr></table><hr>
     <p class="center"><b>${PAID.includes(o.status) ? `Paid by ${o.payMethod === 'upi' ? 'UPI' : 'cash'}` : o.status === 'refunded' ? 'REFUNDED' : 'NOT PAID'}</b></p>
-    <p class="center">Thank you</p>
+    <p class="center">Thank you</p><p class="center">Ordering by <b>Billit</b></p>
     <p class="center noprint" style="margin-top:14px"><button class="primary" id="print">Print or save as PDF</button></p></div>`;
   $('#print').onclick = () => print();
 } catch (e) {

@@ -11,9 +11,9 @@ poll(async () => {
     if (ready && b.ready.some(t => !ready.includes(t))) beep();
     ready = b.ready;
     document.title = `${b.name} tokens`;
-    $('#app').innerHTML = `<main style="min-height:100dvh;background:#fff;padding:3vw">
-      <h1 style="font-size:clamp(1.2rem,3vw,2.4rem);margin-bottom:3vw">${esc(b.name)}</h1>
-      <div style="display:flex;gap:5vw">${column('Preparing', b.preparing, '#8a4b00')}${column('Ready to collect', b.ready, '#166b3a')}</div></main>`;
+    $('#app').innerHTML = `<main style="min-height:100dvh;background:#fff">
+      <header class="brandbar tv"><h1>${esc(b.name)}</h1><span>Ordering by <img class="logo" src="/logo-on-pink.svg" alt="Billit"></span></header>
+      <div style="display:flex;gap:5vw;padding:3vw">${column('Preparing', b.preparing, '#8a4b00')}${column('Ready to collect', b.ready, '#166b3a')}</div></main>`;
   } catch (e) {
     if (ready === null) $('#app').innerHTML = `<div class="wrap"><p class="card">${esc(e.message)}</p></div>`;
     else if (!$('#off')) $('main').insertAdjacentHTML('afterbegin', '<p id="off" class="note warn">No internet. These numbers may be out of date.</p>');

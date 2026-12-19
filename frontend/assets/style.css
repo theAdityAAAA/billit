@@ -1,6 +1,6 @@
 :root {
   --ink: #211b27; --soft: #6a6272; --line: #e3dfe7; --bg: #f5f4f7; --card: #fff;
-  --brand: #9d174d; --brand-soft: #fbe9f1; --ok: #166b3a; --ok-soft: #e3f4e9; --warn: #8a4b00; --warn-soft: #fdf0d9; --bad: #b3261e;
+  --brand: #c4155a; --brand-soft: #fbe9f1; --ok: #166b3a; --ok-soft: #e3f4e9; --warn: #8a4b00; --warn-soft: #fdf0d9; --bad: #b3261e;
 }
 * { box-sizing: border-box; }
 html { -webkit-text-size-adjust: 100%; }
@@ -137,3 +137,23 @@ tr + tr td { border-top: 1px solid var(--line); }
   .poster p { font-size: 18pt; }
   .poster img { width: 12cm; }
 }
+.logo { display: block; height: 44px; width: auto; }
+.logo.small { display: inline-block; height: 18px; vertical-align: -2px; margin-left: 4px; }
+
+/* Billit name bar */
+.brandbar { background: var(--brand); color: #fff; display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 30px 16px 14px; position: relative; }
+.brandbar::before { content: ""; position: absolute; inset: 0 0 auto; height: 18px; background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='60' height='34'%3E%3Cpath d='M0 0h30v19a15 15 0 0 1-30 0z' fill='%23ffc53d'/%3E%3Cpath d='M30 0h30v19a15 15 0 0 1-30 0z' fill='%23fff'/%3E%3Cpath d='M0 0h60v5H0z' fill='%233a0f22' opacity='.16'/%3E%3C/svg%3E") 0 0 / auto 18px repeat-x; }
+.brandbar .logo { height: 38px; flex: none; }
+.brandbar > b { min-width: 0; text-align: right; overflow-wrap: anywhere; line-height: 1.2; }
+.brandbar.welcome { flex-direction: column; text-align: center; padding: 54px 24px 28px; }
+.brandbar.welcome::before { height: 34px; background-size: auto 34px; }
+.brandbar.welcome .logo { height: 72px; }
+.brandbar.welcome p { max-width: 26rem; }
+.brandbar.tv { padding: calc(1.5vw + 26px) 3vw 1.5vw; }
+.brandbar.tv h1 { font-size: clamp(1.2rem, 3.4vw, 3rem); min-width: 0; overflow-wrap: anywhere; }
+.brandbar.tv span { display: flex; align-items: center; gap: 1vw; flex: none; font-size: clamp(.8rem, 1.4vw, 1.3rem); }
+.brandbar.tv .logo { height: clamp(26px, 4vw, 64px); }
+.poster .by { display: flex; justify-content: center; align-items: center; gap: 10px; margin-top: 16px; }
+.poster .by .logo { width: auto; height: 34px; }
+@media print { .poster .by .logo { height: 1.3cm; } }
+@media print { .wrap { padding-bottom: 0; } .poster { padding-bottom: 0; } .poster img:not(.logo) { width: min(12cm, 70vw); } }

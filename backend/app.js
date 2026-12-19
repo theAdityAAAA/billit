@@ -634,7 +634,7 @@ on('POST', '/api/admin/reports/:id/resolve', async ctx => {
 // ---------- files and requests ----------
 const TYPES = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
-  '.svg': 'image/svg+xml', '.webmanifest': 'application/manifest+json', '.woff2': 'font/woff2',
+  '.svg': 'image/svg+xml', '.png': 'image/png', '.webmanifest': 'application/manifest+json', '.woff2': 'font/woff2',
 };
 const PAGES = [
   [/^\/$/, 'owner.html'], [/^\/s\/[\w-]+$/, 'menu.html'], [/^\/o\/[\w-]+$/, 'order.html'],
@@ -692,7 +692,7 @@ export async function handler(req, res) {
     if (req.method !== 'GET' && req.method !== 'HEAD') fail(405, 'Not allowed');
     const page = PAGES.find(([re]) => re.test(p));
     if (page) return await serveFile(res, page[1]);
-    if (/^\/[\w-]+\.(js|css|svg|webmanifest|woff2)$/.test(p)) return await serveFile(res, path.basename(p));
+    if (/^\/[\w-]+\.(js|css|svg|png|webmanifest|woff2)$/.test(p)) return await serveFile(res, path.basename(p));
     fail(404, 'Not found');
   } catch (e) {
     const known = e instanceof Fail;

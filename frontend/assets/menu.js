@@ -157,7 +157,7 @@ function render() {
     ${menu.length ? `<nav class="cats ${anyPic ? '' : 'words'}" aria-label="Categories">${cats.map(c => `<button data-cat="${esc(c)}">${anyPic ? `<span class="dot" style="--f:${fieldOf(c)}">${catPic(c)}</span>` : ''}${esc(c)}</button>`).join('')}</nav>
     <section id="items" class="field"></section><div id="next"></div>` : ''}
     <div class="foot soft">${menu.some(i => !i.photo && draw(i.name, i.category)) ? '<p>Drawings show the flavour. The real item may look different.</p>' : ''}
-      ${staff ? '' : '<button class="plain" id="report">Report a problem with this shop</button>'}</div><div id="cart"></div>`;
+      ${staff ? '' : '<button class="plain" id="report">Report a problem with this shop</button><p>Ordering by <img class="logo small" src="/logo.svg" alt="Billit"></p>'}</div><div id="cart"></div>`;
   drawn = '';
   if (menu.length) {
     $('#search').oninput = e => { query = e.target.value; drawItems(); };

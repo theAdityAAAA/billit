@@ -7,8 +7,8 @@ const params = new URLSearchParams(location.search);
 // ---------- log in and register ----------
 function welcome(mode = 'register') {
   const reg = mode === 'register';
-  $('#app').innerHTML = `<div class="wrap stack" style="max-width:440px"><h1>Billit</h1>
-    <p>${reg ? 'Let customers scan, order and pay from their own phone. Set up your shop here.' : 'Log in to your shop.'}</p>
+  $('#app').innerHTML = `<header class="brandbar welcome"><h1><img class="logo" src="/logo-on-pink.svg" alt="Billit"></h1>
+    <p>${reg ? 'Let customers scan, order and pay from their own phone. Set up your shop here.' : 'Log in to your shop.'}</p></header><div class="wrap stack" style="max-width:440px">
     <form class="card stack">
       ${reg ? `<label>Shop name<input name="name" required maxlength="60" autocomplete="organization"></label>
       <label>Your name<input name="ownerName" required maxlength="60" autocomplete="name"></label>
@@ -44,7 +44,7 @@ async function reload() { ({ shop, menu, ...links } = await api('GET', '/api/me'
 // ---------- frame ----------
 const TABS = { orders: 'Orders', menu: 'Menu', qr: 'QR code', reports: 'Reports', shop: 'Shop' };
 function frame() {
-  $('#app').innerHTML = `<nav class="tabs noprint">${Object.entries(TABS).map(([k, v]) => `<button data-tab="${k}" aria-current="${k === tab}">${v}</button>`).join('')}</nav>
+  $('#app').innerHTML = `<header class="brandbar noprint"><img class="logo" src="/logo-on-pink.svg" alt="Billit"><b>${esc(shop.name)}</b></header><nav class="tabs noprint">${Object.entries(TABS).map(([k, v]) => `<button data-tab="${k}" aria-current="${k === tab}">${v}</button>`).join('')}</nav>
     <p id="offline" class="note warn noprint" style="margin:10px 16px 0" hidden>No internet. Orders are not updating.</p>
     <div id="alert" class="noprint" style="margin:10px 16px 0"></div><main id="main" class="wrap ${tab === 'orders' ? 'wide' : ''}"></main>`;
   ({ orders: drawOrders, menu: drawMenu, qr: drawQr, reports: drawReports, shop: drawShop })[tab]();
@@ -283,7 +283,7 @@ function drawQr() {
   $('#main').innerHTML = `<div class="stack">
     ${temporary ? '<p class="note warn noprint"><b>Test QR only. Do not print this one.</b> Billit is running on a temporary address, so this QR will stop working. Print it after Billit has its permanent web address.</p>' : ''}
     ${shop.upiId ? '' : '<p class="note noprint">You have not added a UPI ID, so customers cannot order yet. Add it in the Shop tab.</p>'}
-    <div class="poster"><h2>${esc(shop.name)}</h2><p>Scan to order and pay</p><img src="/api/qr" alt="QR code for your menu"><p>No app needed</p></div>
+    <div class="poster"><h2>${esc(shop.name)}</h2><p>Scan to order and pay</p><img src="/api/qr" alt="QR code for your menu"><p>No app needed</p><p class="by">Ordering by <img class="logo" src="/logo.svg" alt="Billit"></p></div>
     <div class="row noprint"><button class="primary grow" data-act="print">Print</button><a class="btn grow" href="${esc(links.shopUrl)}" target="_blank">Open customer page</a></div>
     <div class="card noprint"><h3>Token screen</h3><p class="soft">Open this on a TV or spare phone so customers can see which orders are ready.</p><p class="pre"><a href="${esc(links.boardUrl)}" target="_blank">${esc(links.boardUrl)}</a></p></div></div>`;
 }

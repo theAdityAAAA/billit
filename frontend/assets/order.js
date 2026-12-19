@@ -3,6 +3,20 @@ import { draw } from './art.js';
 
 const pid = lastPath();
 const phone = /Android|iPhone|iPad/i.test(navigator.userAgent);
+const android = /Android/i.test(navigator.userAgent);
+// name, Android package, iPhone link. iPhones have no "choose an app" list, so each app needs its own button.
+const APPS = [
+  ['PhonePe', 'com.phonepe.app', 'phonepe://pay?'],
+  ['Google Pay', 'com.google.android.apps.nbu.paisa.user', 'tez://upi/pay?'],
+  ['Paytm', 'net.one97.paytm', 'paytmmp://pay?'],
+];
+const appLink = (link, [name, pkg, ios]) => {
+  const query = link.slice(link.indexOf('?') + 1);
+  if (!android) return ios + query;
+  // If the app is missing, Chrome comes back to this page instead of going to the Play Store.
+  const back = encodeURIComponent(`${location.origin}${location.pathname}#no-${name.replace(' ', '')}`);
+  return `intent://pay?${query}#Intent;scheme=upi;package=${pkg};S.browser_fallback_url=${back};end`;
+};
 const STEPS = ['paid', 'preparing', 'ready', 'collected'];
 let shown = '', status = '', deadline = 0;
 
@@ -21,10 +35,11 @@ function payBlock({ order: o, upi }) {
     <p class="soft">Taking long? Show your payment and this number at the counter.</p></div>`;
   if (!upi) return '<div class="card">The shop cannot take UPI right now. Please order at the counter.</div>';
   return `<div class="card stack center"><h2>Pay ${money(o.total)} by UPI</h2>
-    ${phone ? `<a class="btn primary full" id="pay" href="${esc(upi.link)}">Open UPI app</a>` : ''}
-    <details ${phone ? '' : 'open'}><summary>${phone ? 'App not opening? Scan or copy instead' : 'Scan with any UPI app'}</summary>
+    ${phone ? `<p>Tap your app</p><div class="apps">${APPS.map(a => `<a class="btn" data-app="${a[0]}" href="${esc(appLink(upi.link, a))}">${a[0]}</a>`).join('')}<a class="btn" data-app="your UPI app" href="${esc(upi.link)}">Other UPI app</a></div>
+    <p class="note" id="noapp" role="status" hidden></p>
+    <details id="manual"><summary>App not opening? Scan or copy instead</summary>` : `<p>Open PhonePe, Google Pay, Paytm or any UPI app <b>on your phone</b> and scan this. These apps cannot open on a computer.</p><div>`}
       <img class="qr" src="/api/o/${pid}/upi" alt="UPI payment QR code">
-      <p class="pre">UPI ID: <b>${esc(upi.id)}</b> <button class="plain" data-act="copy" data-text="${esc(upi.id)}">Copy</button></p></details>
+      <p class="pre">UPI ID: <b>${esc(upi.id)}</b> <button class="plain" data-act="copy" data-text="${esc(upi.id)}">Copy</button></p>${phone ? '</details>' : '</div>'}
     <p class="soft">Check that the name shown is <b>${esc(upi.name)}</b> before you pay.</p>
     <div class="stack" style="border-top:1px solid var(--line);padding-top:12px">
       <p class="note warn"><b>Come back here after paying and tap “I have paid”.</b> The shop does not get your order until you do.</p><label style="text-align:left">After paying: last 4 digits of the UPI reference <small>(optional, helps the shop find it)</small>
@@ -70,6 +85,7 @@ async function refresh() {
     const key = d.order.status + d.order.claimed;
     if (key !== shown) {
       render(d);
+      checkHash();
       if (d.order.status === 'ready' && status && status !== 'ready') { beep(); navigator.vibrate?.([300, 150, 300]); }
       shown = key;
       status = d.order.status;
@@ -82,9 +98,33 @@ async function refresh() {
   }
 }
 
+const appMissing = name => {
+  if (!$('#noapp')) return;
+  $('#noapp').textContent = `Did ${name} not open? It may not be on this phone. Try another app, or copy the UPI ID below and pay from your app.`;
+  $('#noapp').hidden = false;
+  $('#manual').open = true;
+};
+const checkHash = () => {
+  const app = APPS.find(a => location.hash === '#no-' + a[0].replace(' ', ''));
+  if (app) { history.replaceState(null, '', location.pathname); appMissing(app[0]); }
+};
+addEventListener('hashchange', checkHash);
+
 document.addEventListener('click', async e => {
-  // Once they have gone to pay, "I have paid" becomes the main button.
-  if (e.target.id === 'pay') { e.target.classList.remove('primary'); $('#claim').classList.add('primary'); }
+  const app = e.target.closest('[data-app]');
+  if (app) {
+    $('#claim').classList.add('primary');   // once they have gone to pay, "I have paid" becomes the main button
+    $('#noapp').hidden = true;
+    let left = false;
+    const gone = () => { left = true; };
+    addEventListener('blur', gone, { once: true });
+    document.addEventListener('visibilitychange', gone, { once: true });
+    setTimeout(() => {
+      removeEventListener('blur', gone);
+      document.removeEventListener('visibilitychange', gone);
+      if (!left) appMissing(app.dataset.app);
+    }, 3000);
+  }
   const b = e.target.closest('[data-act]');
   if (!b) return;
   const act = b.dataset.act;

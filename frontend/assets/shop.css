@@ -117,3 +117,5 @@ svg { display: block; width: 100%; height: auto; }
 .number .steps li.on { border-color: var(--ink); color: var(--ink); }
 
 @media (prefers-reduced-motion: reduce) { *, ::before, ::after { animation: none !important; transition: none !important; } }
+.apps { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.apps .btn { border: 1.5px solid var(--brand); color: var(--brand); min-height: 52px; }
