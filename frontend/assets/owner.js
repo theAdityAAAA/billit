@@ -1,0 +1,388 @@
+import { $, esc, money, api, toast, poll, beep, soundOn, when, time, lineText, dietTag } from './common.js';
+import { parseMenu, parsePrices, showPrices } from './menu-text.js';
+
+let shop, menu, links, tab = 'orders', orders = null, ordersKey = '', view = 'now', report = { span: 1, day: '' };
+const params = new URLSearchParams(location.search);
+
+// ---------- log in and register ----------
+function welcome(mode = 'register') {
+  const reg = mode === 'register';
+  $('#app').innerHTML = `<div class="wrap stack" style="max-width:440px"><h1>Billit</h1>
+    <p>${reg ? 'Let customers scan, order and pay from their own phone. Set up your shop here.' : 'Log in to your shop.'}</p>
+    <form class="card stack">
+      ${reg ? `<label>Shop name<input name="name" required maxlength="60" autocomplete="organization"></label>
+      <label>Your name<input name="ownerName" required maxlength="60" autocomplete="name"></label>
+      <label>Shop address <small>(shown to customers)</small><input name="address" maxlength="200"></label>` : ''}
+      <label>Mobile number ${reg ? '<small>(customers can call it)</small>' : ''}<input name="phone" type="tel" inputmode="numeric" required maxlength="15" autocomplete="username"></label>
+      <label>Password ${reg ? '<small>(at least 8 characters)</small>' : ''}<input name="password" type="password" required ${reg ? 'minlength="8"' : ''} maxlength="100" autocomplete="${reg ? 'new' : 'current'}-password"></label>
+      ${reg ? '<label>UPI ID for payments <small>(needed before customers can order)</small><input name="upiId" maxlength="100" autocapitalize="none" placeholder="shopname@okaxis"></label>' : ''}
+      <p class="error" role="alert" hidden></p>
+      <button class="primary full">${reg ? 'Create my shop' : 'Log in'}</button></form>
+    <p class="center"><button class="plain" id="swap">${reg ? 'I already have a shop. Log in' : 'Register a new shop'}</button></p>
+    ${reg ? '' : '<p class="soft center">Forgot your password? Contact the Billit team to reset it.</p>'}</div>`;
+  $('#swap').onclick = () => welcome(reg ? 'login' : 'register');
+  submit($('form'), async f => {
+    await api('POST', `/api/${mode}`, Object.fromEntries(new FormData(f)));
+    if (reg) tab = 'menu';
+    await start();
+  });
+}
+
+function submit(form, fn) {
+  form.onsubmit = async e => {
+    e.preventDefault();
+    const b = $('button.primary', form), err = $('.error', form);
+    b.disabled = true;
+    err.hidden = true;
+    try { await fn(form); } catch (e2) { err.textContent = e2.message; err.hidden = false; }
+    b.disabled = false;
+  };
+}
+
+async function reload() { ({ shop, menu, ...links } = await api('GET', '/api/me')); }
+
+// ---------- frame ----------
+const TABS = { orders: 'Orders', menu: 'Menu', qr: 'QR code', reports: 'Reports', shop: 'Shop' };
+function frame() {
+  $('#app').innerHTML = `<nav class="tabs noprint">${Object.entries(TABS).map(([k, v]) => `<button data-tab="${k}" aria-current="${k === tab}">${v}</button>`).join('')}</nav>
+    <p id="offline" class="note warn noprint" style="margin:10px 16px 0" hidden>No internet. Orders are not updating.</p>
+    <div id="alert" class="noprint" style="margin:10px 16px 0"></div><main id="main" class="wrap ${tab === 'orders' ? 'wide' : ''}"></main>`;
+  ({ orders: drawOrders, menu: drawMenu, qr: drawQr, reports: drawReports, shop: drawShop })[tab]();
+  drawAlert();
+}
+
+// ---------- orders ----------
+const fresh = () => orders?.active.filter(o => !o.seen) || [];
+let asked = 0, shown = 0;
+async function refresh() {
+  if (!shop) return;
+  const ask = ++asked;
+  try {
+    const next = await api('GET', '/api/orders'), key = JSON.stringify(next);
+    $('#offline').hidden = true;
+    if (ask < shown) return;      // a newer list is already on screen
+    shown = ask;
+    if (key !== ordersKey) {
+      ordersKey = key;
+      orders = next;
+      if (tab === 'orders') drawOrders();
+    }
+    drawAlert();
+  } catch (e) {
+    if (e.status === 401) { shop = null; welcome('login'); }
+    else if ($('#offline')) $('#offline').hidden = false;
+  }
+}
+// Keeps ringing until someone looks.
+setInterval(() => { if (shop && fresh().length) { beep(); navigator.vibrate?.(200); } }, 4000);
+
+function drawAlert() {
+  const box = $('#alert'), n = fresh().length;
+  if (!box) return;
+  document.title = n ? `(${n}) new order · Billit` : `${shop.name} · Billit`;
+  const html = (shop.blocked ? '<p class="note warn">Your shop is blocked and cannot take orders. Please contact the Billit team.</p>' : '')
+    + (n ? `<button class="primary full" data-act="seen">${n} new order${n > 1 ? 's' : ''}. Tap to stop the sound</button>` : '')
+    + (soundOn() ? '' : '<p class="note">Tap anywhere on this page to turn on the new-order sound.</p>');
+  if (box.dataset.html !== html) { box.innerHTML = html; box.dataset.html = html; }
+}
+addEventListener('pointerup', () => setTimeout(() => shop && drawAlert(), 200));
+
+const ACTIONS = {
+  new: [['paid', 'Mark paid', 'primary'], ['cancelled', 'Cancel', 'danger']],
+  paid: [['preparing', 'Start preparing', 'primary']],
+  preparing: [['ready', 'Ready', 'primary']],
+  ready: [['collected', 'Collected', 'primary'], ['not_collected', 'Not collected', '']],
+  unpaid: [['paid', 'Payment found. Add to queue', '']], cancelled: [['paid', 'Payment found. Add to queue', '']],
+};
+const DONE = { collected: ['Collected', 'ok'], not_collected: ['Not collected', 'warn'], cancelled: ['Cancelled', ''], expired: ['Never paid', ''], refunded: ['Refunded', 'bad'] };
+
+function orderCard(o) {
+  const unpaid = !o.claimed && ['new', 'expired', 'cancelled'].includes(o.status), done = DONE[o.status], canRefund = ['paid', 'preparing', 'ready', 'collected', 'not_collected'].includes(o.status);
+  return `<article class="card order ${o.seen ? '' : 'fresh'}">
+    <div class="row between"><span class="t num">#${esc(o.token)}</span><span class="soft">${time(o.createdAt)}</span></div>
+    <p class="pre"><b>${esc(o.name)}</b>${o.phone ? ` · <a href="tel:${esc(o.phone)}">${esc(o.phone)}</a>` : ''}</p>
+    ${o.pickupAt ? `<p><span class="tag warn">Pickup ${when(o.pickupAt)}</span></p>` : ''}
+    <ul class="lines">${o.lines.map(l => `<li>${lineText(l)}${l.note ? `<em>“${esc(l.note)}”</em>` : ''}</li>`).join('')}</ul>
+    <p class="row"><b class="num">${money(o.total)}</b> <span class="tag">${o.payMethod === 'upi' ? 'UPI' : 'Cash'}</span>
+      ${done ? `<span class="tag ${done[1]}">${done[0]}</span>` : ''}${o.status === 'new' && o.claimed ? '<span class="tag warn">Customer says paid</span>' : ''}</p>
+    ${o.status === 'new' && o.claimed ? `<p class="soft">Check your own UPI app for ${money(o.total)}${o.utr ? `, reference ending ${esc(o.utr)}` : ''}. Do not rely on a screenshot.</p>` : ''}
+    <div class="row" style="margin-top:10px">${(ACTIONS[unpaid ? 'unpaid' : o.status] || []).map(([to, label, cls]) => `<button class="${cls} grow" data-pid="${o.pid}" data-from="${o.status}" data-to="${to}">${label}</button>`).join('')}</div>
+    ${canRefund ? `<div class="row"><a class="btn plain" href="/bill/${o.pid}" target="_blank">Bill</a><button class="plain danger" data-pid="${o.pid}" data-from="${o.status}" data-to="refunded">Refunded</button></div>` : ''}
+  </article>`;
+}
+
+function drawOrders() {
+  if (!orders) { $('#main').innerHTML = '<p class="soft">Loading orders…</p>'; return; }
+  // Paid orders for another day wait in Advance so they don't crowd today's queue.
+  const later = orders.active.filter(o => o.pickupAt >= orders.tomorrow && o.status === 'paid');
+  const now = orders.active.filter(o => !later.includes(o));
+  const col = (title, st) => {
+    const list = now.filter(o => o.status === st);
+    return `<section class="stack"><h2>${title} <span class="soft num">${list.length}</span></h2>${list.map(orderCard).join('') || '<p class="soft">None</p>'}</section>`;
+  };
+  const tabs = [['now', `Today (${now.length})`], ['later', `Advance (${later.length})`], ['done', 'Finished'], ['unpaid', 'Not paid']];
+  $('#main').innerHTML = `<div class="stack"><div class="row between">
+      <div class="row">${tabs.map(([k, v]) => `<button data-view="${k}" class="${k === view ? 'primary' : ''}">${v}</button>`).join('')}</div>
+      <div class="row"><a class="btn" href="/s/${esc(shop.slug)}?staff=1">Add counter order</a><button data-act="pause">${orders.paused ? 'Resume orders' : 'Pause orders'}</button></div></div>
+    ${orders.paused ? '<p class="note warn">Orders are paused. Customers can see the menu but cannot order.</p>' : ''}
+    ${view === 'now' ? `<div class="queue">${col('Check payment', 'new')}${col('To prepare', 'paid')}${col('Preparing', 'preparing')}${col('Ready', 'ready')}</div>`
+      : `${view === 'unpaid' ? '<p class="note">These customers did not finish paying, so nothing needs to be made. If someone paid but their order is missing, find it here by number or name and check your UPI app first.</p>' : ''}<div class="queue">${({ later, done: orders.done, unpaid: orders.unpaid })[view].map(orderCard).join('') || '<p class="soft">Nothing here yet.</p>'}</div>`}</div>`;
+}
+
+const LABEL = { new: 'payment not checked', paid: 'paid', preparing: 'preparing', ready: 'ready', collected: 'collected', not_collected: 'not collected', cancelled: 'cancelled', refunded: 'refunded' };
+async function move(pid, from, to, undoable = true) {
+  const o = [...orders.active, ...orders.done, ...orders.unpaid].find(x => x.pid === pid);
+  try {
+    await api('POST', `/api/orders/${pid}/status`, { from, to });
+    if (undoable && from !== 'expired') toast(`#${o.token} marked ${LABEL[to]}`, 'Undo', () => move(pid, to, from, false));
+  } catch (e) { toast(e.message); }
+  await refresh();
+}
+
+// ---------- menu ----------
+function drawMenu() {
+  const cats = [...new Set(menu.map(i => i.category))];
+  $('#main').innerHTML = `<div class="stack"><div class="row between"><h1>Menu</h1><div class="row"><button class="${menu.length ? '' : 'primary'}" data-act="import">Add whole menu</button><button class="${menu.length ? 'primary' : ''}" data-act="additem">Add item</button></div></div>
+    ${menu.length ? '' : '<p class="card">Add your whole menu from a photo or a list, or add items one by one. Then open the QR code tab.</p>'}
+    ${cats.map(c => `<section class="stack"><h2>${esc(c)}</h2>${menu.filter(i => i.category === c).map(i => `<div class="card item">
+      ${i.photo ? `<img src="${esc(i.photo)}" alt="">` : ''}<div class="grow"><h3>${esc(i.name)} ${dietTag(i.diet)}</h3>
+      <p class="num">${i.variants.map(v => `${v.label ? esc(v.label) + ' ' : ''}${money(v.price)}`).join(' · ')}</p>
+      ${i.leadHours ? `<p class="soft">Needs ${i.leadHours} hours notice</p>` : ''}
+      <div class="row between"><label class="check"><input type="checkbox" data-avail="${i.id}" ${i.available ? 'checked' : ''}> Available</label>
+      <span><button class="plain" data-edit="${i.id}">Edit</button><button class="plain danger" data-del="${i.id}">Delete</button></span></div></div></div>`).join('')}</section>`).join('')}</div>`;
+}
+
+function itemForm(i) {
+  const d = document.createElement('dialog');
+  const row = v => `<div class="row" data-row style="margin-top:6px;flex-wrap:nowrap"><input data-label aria-label="Size" placeholder="Size, like 500 g" maxlength="30" value="${esc(v?.label)}"><input data-price aria-label="Price in rupees" type="number" inputmode="decimal" min="1" step="0.01" required placeholder="₹ price" value="${v ? v.price / 100 : ''}"></div>`;
+  d.innerHTML = `<form class="stack"><h2>${i ? 'Edit item' : 'Add item'}</h2>
+    <label>Item name<input name="name" required maxlength="80" value="${esc(i?.name)}"></label>
+    <label>Category<input name="category" required maxlength="40" list="cats" placeholder="Cakes, Pastries…" value="${esc(i?.category)}"></label>
+    <datalist id="cats">${[...new Set(menu.map(x => x.category))].map(c => `<option value="${esc(c)}">`).join('')}</datalist>
+    <div><label>Price <small>(leave size empty if there is only one)</small></label><div id="rows">${(i?.variants || [null]).map(row).join('')}</div>
+      <button type="button" class="plain" id="more">Add another size</button><p class="soft">To remove a size, clear its price and size.</p></div>
+    <label>Egg<select name="diet"><option value="">Don't show</option><option value="eggless">Eggless</option><option value="egg">Contains egg</option></select></label>
+    <label>Description <small>(optional)</small><input name="description" maxlength="200" value="${esc(i?.description)}"></label>
+    <label>Notice needed, in hours <small>(0 means ready now, 24 means a day before)</small><input name="leadHours" type="number" min="0" max="336" value="${i?.leadHours || 0}"></label>
+    <label class="check"><input type="checkbox" name="allowNote" ${i?.allowNote ? 'checked' : ''}> Let customers write a message, like on a cake</label>
+    <label>Photo <small>(optional)</small><input name="photo" type="file" accept="image/*"></label>
+    <p class="error" role="alert" hidden></p>
+    <div class="row"><button class="primary grow">Save</button><button type="button" data-close>Cancel</button></div></form>`;
+  document.body.append(d);
+  const f = $('form', d);
+  f.diet.value = i?.diet || '';
+  $('#more', d).onclick = () => $('#rows', d).insertAdjacentHTML('beforeend', row());
+  // An emptied size row is being removed, so its price is no longer needed.
+  f.addEventListener('input', () => {
+    const rows = [...d.querySelectorAll('[data-row]')];
+    rows.forEach(r => { $('[data-price]', r).required = rows.length === 1 || !!$('[data-label]', r).value; });
+  });
+  $('[data-close]', d).onclick = () => d.close();
+  d.onclose = () => d.remove();
+  submit(f, async () => {
+    const variants = [...d.querySelectorAll('[data-row]')].map(r => ({ label: $('[data-label]', r).value, price: $('[data-price]', r).value })).filter(v => v.label || v.price);
+    const body = { name: f.name.value, category: f.category.value, description: f.description.value, diet: f.diet.value, leadHours: f.leadHours.value, allowNote: f.allowNote.checked, variants };
+    const photo = f.photo.files[0] && await shrink(f.photo.files[0]);
+    const { id } = i ? await api('PUT', `/api/items/${i.id}`, body) : await api('POST', '/api/items', body);
+    // If the photo upload fails and they retry, this must update the item, not add it twice.
+    i = { ...i, id };
+    if (photo) await api('POST', `/api/items/${id}/photo`, { data: photo });
+    await reload();
+    d.close();
+    if (tab === 'menu') drawMenu();
+    toast('Saved');
+  });
+  d.showModal();
+}
+
+async function shrink(file, size = 800) {
+  let img;
+  try { img = await createImageBitmap(file); } catch { throw new Error('That photo could not be opened. Try a JPG or PNG.'); }
+  const k = Math.min(1, size / Math.max(img.width, img.height)), c = document.createElement('canvas');
+  c.width = Math.round(img.width * k);
+  c.height = Math.round(img.height * k);
+  const g = c.getContext('2d');
+  g.fillStyle = '#fff';
+  g.fillRect(0, 0, c.width, c.height);
+  g.drawImage(img, 0, 0, c.width, c.height);
+  return c.toDataURL('image/jpeg', 0.8);
+}
+
+// ---------- whole menu at once ----------
+function importMenu() {
+  const d = document.createElement('dialog');
+  d.style.width = 'min(860px, 96vw)';
+  d.innerHTML = `<form class="stack"><h2>Add whole menu</h2>
+    <label>Photos of your menu <small>(up to 6, taken straight on and in good light)</small><input type="file" name="photos" accept="image/*" multiple></label>
+    <p class="soft center">or</p>
+    <label>Paste or type your menu<textarea name="text" rows="9" placeholder="Pastries&#10;Pineapple Pastry 60&#10;&#10;Cakes&#10;Chocolate Truffle - 500 g 450, 1 kg 850"></textarea></label>
+    <p class="soft">Put each category and each item on its own line. You can check everything before it is saved.</p>
+    <p class="note" id="progress" role="status" hidden></p><p class="error" role="alert" hidden></p>
+    <div class="row"><button class="primary grow">Continue</button><button type="button" data-close>Cancel</button></div></form>`;
+  document.body.append(d);
+  const f = $('form', d), progress = $('#progress', d);
+  $('[data-close]', d).onclick = () => d.close();
+  d.onclose = () => d.remove();
+  submit(f, async () => {
+    const photos = [...f.photos.files], found = parseMenu(f.text.value), failed = [];
+    if (!photos.length && !found.length) throw new Error('Choose a photo, or type at least one item with its price.');
+    if (photos.length > 6) throw new Error('Choose up to 6 photos at a time.');
+    for (const [n, p] of photos.entries()) {
+      progress.hidden = false;
+      progress.textContent = `Reading photo ${n + 1} of ${photos.length}. This can take a minute.`;
+      try { found.push(...(await api('POST', '/api/import/photo', { data: await shrink(p, 2200) }, 200000)).items); }
+      catch (e) { failed.push(`Photo ${n + 1}: ${e.message}`); }
+    }
+    progress.hidden = true;
+    if (!found.length) throw new Error(failed[0] || 'No menu items were found in that photo.');
+    if (d.open) reviewMenu(d, found, failed, photos.length > 0);
+  });
+  d.showModal();
+}
+
+function reviewMenu(d, items, failed, fromPhoto) {
+  const known = new Set(menu.map(i => i.name.toLowerCase()));
+  d.innerHTML = `<form class="stack"><h2>Check your menu</h2>
+    <p>${fromPhoto ? '<b>Compare every price with your menu.</b> Photos can be misread.' : 'Check the names and prices.'} Untick anything you don't want.</p>
+    ${failed.map(m => `<p class="note warn">${esc(m)}</p>`).join('')}
+    <div><table class="review"><thead><tr><th>Add</th><th>Item</th><th>Category</th><th>Prices</th><th>Egg</th></tr></thead><tbody>${items.map(i => {
+      const dup = known.has(i.name.toLowerCase());
+      return `<tr><td><input type="checkbox" aria-label="Add ${esc(i.name)}" ${dup ? '' : 'checked'}></td>
+        <td><input data-f="name" aria-label="Item" maxlength="80" value="${esc(i.name)}">${dup ? '<small class="soft">Already in your menu</small>' : ''}</td>
+        <td><input data-f="category" aria-label="Category" maxlength="40" value="${esc(i.category)}"></td>
+        <td><input data-f="prices" aria-label="Prices" value="${esc(showPrices(i.variants))}" placeholder="500 g 450, 1 kg 850"></td>
+        <td><select data-f="diet" aria-label="Egg" style="width:auto"><option value="">-</option><option value="eggless" ${i.diet === 'eggless' ? 'selected' : ''}>Eggless</option><option value="egg" ${i.diet === 'egg' ? 'selected' : ''}>Egg</option></select></td></tr>`;
+    }).join('')}</tbody></table></div>
+    <p class="soft">If a cake needs notice, or a message on it, tap Edit on that item after saving.</p>
+    <p class="error" role="alert" hidden></p>
+    <div class="row"><button class="primary grow">Save to menu</button><button type="button" data-close>Cancel</button></div></form>`;
+  const rows = [...d.querySelectorAll('tbody tr')];
+  const read = r => parsePrices($('[data-f=prices]', r).value);
+  const mark = r => { const bad = $('[type=checkbox]', r).checked && !read(r)?.length; $('[data-f=prices]', r).style.borderColor = bad ? 'var(--bad)' : ''; return bad; };
+  rows.forEach(r => { mark(r); r.oninput = () => mark(r); });
+  $('[data-close]', d).onclick = () => d.close();
+  submit($('form', d), async () => {
+    const bad = rows.find(mark);
+    if (bad) { $('[data-f=prices]', bad).focus(); throw new Error(`Check the price for ${$('[data-f=name]', bad).value}. Write it like 60, or 500 g 450, 1 kg 850.`); }
+    const list = rows.map((r, n) => ({ r, i: items[n] })).filter(x => $('[type=checkbox]', x.r).checked).map(({ r, i }) => ({
+      name: $('[data-f=name]', r).value, category: $('[data-f=category]', r).value, diet: $('[data-f=diet]', r).value, description: i.description, variants: read(r),
+    }));
+    if (!list.length) throw new Error('Tick at least one item.');
+    const { added } = await api('POST', '/api/import', { items: list });
+    await reload();
+    d.close();
+    if (tab === 'menu') drawMenu();
+    toast(`${added} item${added > 1 ? 's' : ''} added`);
+  });
+}
+
+// ---------- QR ----------
+function drawQr() {
+  const host = new URL(links.shopUrl).hostname;
+  const temporary = /^(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)|trycloudflare\.com$|ngrok/.test(host);
+  $('#main').innerHTML = `<div class="stack">
+    ${temporary ? '<p class="note warn noprint"><b>Test QR only. Do not print this one.</b> Billit is running on a temporary address, so this QR will stop working. Print it after Billit has its permanent web address.</p>' : ''}
+    ${shop.upiId ? '' : '<p class="note noprint">You have not added a UPI ID, so customers cannot order yet. Add it in the Shop tab.</p>'}
+    <div class="poster"><h2>${esc(shop.name)}</h2><p>Scan to order and pay</p><img src="/api/qr" alt="QR code for your menu"><p>No app needed</p></div>
+    <div class="row noprint"><button class="primary grow" data-act="print">Print</button><a class="btn grow" href="${esc(links.shopUrl)}" target="_blank">Open customer page</a></div>
+    <div class="card noprint"><h3>Token screen</h3><p class="soft">Open this on a TV or spare phone so customers can see which orders are ready.</p><p class="pre"><a href="${esc(links.boardUrl)}" target="_blank">${esc(links.boardUrl)}</a></p></div></div>`;
+}
+
+// ---------- reports ----------
+let reportAsk = 0;
+async function drawReports() {
+  const main = $('#main'), ask = ++reportAsk;      // a slow, older reply must not replace a newer one
+  let r;
+  try { r = await api('GET', `/api/reports?span=${report.span}&day=${report.day}`); }
+  catch (e) { if (ask === reportAsk) main.innerHTML = `<p class="error">${esc(e.message)}</p>`; return; }
+  if (tab !== 'reports' || ask !== reportAsk) return;
+  const clock = h => new Date(2000, 0, 1, h).toLocaleTimeString('en-IN', { hour: 'numeric' });
+  const table = (title, rows) => `<div class="card"><h3>${title}</h3>${rows.length ? `<table>${rows.map(x => `<tr><td>${x[0]}</td><td class="r num">${x[1]}</td><td class="r num">${x[2]}</td></tr>`).join('')}</table>` : '<p class="soft">No sales yet.</p>'}</div>`;
+  const list = l => l.slice(0, 10).map(x => [esc(x.name), `${x.qty} sold`, money(x.total)]);
+  const busy = r.hours.map((n, h) => [n, h]).filter(x => x[0]).sort((a, b) => b[0] - a[0]).slice(0, 5);
+  main.innerHTML = `<div class="stack"><h1>How business is going</h1>
+    <div class="row">${[[1, 'Day'], [7, '7 days'], [30, '30 days']].map(([s, l]) => `<button data-span="${s}" class="${s === report.span ? 'primary' : ''}">${l}</button>`).join('')}
+      <label class="grow">Up to<input type="date" id="day" value="${r.day}"></label></div>
+    ${r.tips.length ? `<div class="note">${r.tips.map(t => `<p>${esc(t)}</p>`).join('')}</div>` : '<p class="soft">Tips appear here after 5 orders.</p>'}
+    <div class="stats">${[['Sales', money(r.total)], ['Orders', r.orders], ['Average bill', money(Math.round(r.average / 100) * 100)], ['New customers', r.customers.fresh], ['Returning', r.customers.returning], ['Refunds', money(r.refunds.total)]]
+      .map(([k, v]) => `<div class="card"><span class="soft">${k}</span><b class="num">${v}</b></div>`).join('')}</div>
+    ${table('Top items', list(r.topItems))}${table('Categories', list(r.categories))}
+    ${table('Busiest hours', busy.map(([n, h]) => [`${clock(h)} to ${clock((h + 1) % 24)}`, '', `${n} order${n > 1 ? 's' : ''}`]))}
+    ${table('Paid by', [['UPI', '', money(r.pay.upi)], ['Cash', '', money(r.pay.cash)]])}
+    <p class="soft">Sales count orders you marked as paid. Customer numbers cover QR orders only and are counted by phone browser, so they are approximate.</p></div>`;
+  $('#day').onchange = e => { report.day = e.target.value; drawReports(); };
+}
+
+// ---------- shop settings ----------
+function drawShop() {
+  const s = shop;
+  $('#main').innerHTML = `<div class="stack"><h1>Shop details</h1><form id="details" class="card stack">
+      <label>Shop name<input name="name" required maxlength="60" value="${esc(s.name)}"></label>
+      <label>Address<input name="address" maxlength="200" value="${esc(s.address)}"></label>
+      <div class="row"><label class="grow">Opens<input type="time" name="opens" required value="${s.opens}"></label><label class="grow">Closes<input type="time" name="closes" required value="${s.closes}"></label></div>
+      <label>UPI ID <small>(customers pay this directly)</small><input name="upiId" maxlength="100" autocapitalize="none" value="${esc(s.upiId)}"></label>
+      <label>Name on the UPI account <small>(customers check this before paying)</small><input name="upiName" maxlength="60" value="${esc(s.upiName)}"></label>
+      <label id="confirm" hidden>Your password <small>(needed to change the UPI ID)</small><input name="password" type="password" autocomplete="current-password"></label>
+      <label>GSTIN <small>(optional, printed on bills)</small><input name="gstin" maxlength="20" value="${esc(s.gstin)}"></label>
+      <label>FSSAI licence number <small>(optional, printed on bills)</small><input name="fssai" maxlength="20" value="${esc(s.fssai)}"></label>
+      <p class="error" role="alert" hidden></p><button class="primary">Save</button></form>
+    <form id="pw" class="card stack"><h2>Change password</h2><label>Current password<input type="password" name="current" required autocomplete="current-password"></label>
+      <label>New password<input type="password" name="next" required minlength="8" autocomplete="new-password"></label><p class="error" role="alert" hidden></p><button class="primary">Change password</button></form>
+    <button data-act="logout">Log out</button></div>`;
+  const f = $('#details');
+  f.upiId.oninput = () => { $('#confirm').hidden = f.upiId.value.trim() === s.upiId; };
+  submit(f, async () => { await api('PUT', '/api/shop', Object.fromEntries(new FormData(f))); await reload(); if (tab === 'shop') drawShop(); toast('Saved'); });
+  submit($('#pw'), async p => { await api('POST', '/api/password', Object.fromEntries(new FormData(p))); p.reset(); toast('Password changed'); });
+}
+
+// ---------- clicks ----------
+document.addEventListener('click', async e => {
+  const b = e.target.closest('button');
+  if (!b || !shop) return;
+  const d = b.dataset;
+  try {
+    if (d.tab) { tab = d.tab; frame(); }
+    else if (d.view) { view = d.view; drawOrders(); }
+    else if (d.span) { report.span = Number(d.span); drawReports(); }
+    else if (d.to) {
+      if (d.to === 'refunded' && !confirm('Have you returned the money? Billit does not send it for you.')) return;
+      b.disabled = true;
+      await move(d.pid, d.from, d.to);
+      b.disabled = false;
+    } else if (d.edit) itemForm(menu.find(i => i.id === Number(d.edit)));
+    else if (d.del) {
+      const i = menu.find(x => x.id === Number(d.del));
+      if (confirm(`Delete ${i.name}?`)) { await api('DELETE', `/api/items/${i.id}`, {}); await reload(); if (tab === 'menu') drawMenu(); }
+    } else if (d.act === 'additem') itemForm();
+    else if (d.act === 'import') importMenu();
+    else if (d.act === 'print') print();
+    else if (d.act === 'seen') { await api('POST', '/api/orders/seen', {}); if (tab !== 'orders') { tab = 'orders'; frame(); } await refresh(); }
+    else if (d.act === 'pause') { await api('POST', '/api/pause', { paused: !orders.paused }); await refresh(); }
+    else if (d.act === 'logout') { await api('POST', '/api/logout', {}); location.href = '/'; }
+  } catch (e2) { toast(e2.message); }
+});
+document.addEventListener('change', async e => {
+  const id = e.target.dataset.avail;
+  if (!id) return;
+  try { await api('POST', `/api/items/${id}/available`, { available: e.target.checked }); await reload(); }
+  catch (e2) { e.target.checked = !e.target.checked; toast(e2.message); }
+});
+
+async function start() {
+  try { await reload(); }
+  catch (e) {
+    if (e.status === 401) welcome('login');
+    else $('#app').innerHTML = `<div class="wrap"><p class="card">${esc(e.message)}</p></div>`;
+    return;
+  }
+  frame();
+  await refresh();
+}
+
+await start();
+if (params.has('added')) { toast(`#${params.get('added')} added to the queue`); history.replaceState(null, '', '/'); }
+poll(refresh, 4000);
+
+const wake = () => { if (!document.hidden) navigator.wakeLock?.request('screen').catch(() => {}); };
+document.addEventListener('visibilitychange', wake);
+wake();
