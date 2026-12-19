@@ -1,4 +1,5 @@
 import { $, esc, money, api, toast, poll, beep, lastPath, when, lineText } from './common.js';
+import { draw } from './art.js';
 
 const pid = lastPath();
 const phone = /Android|iPhone|iPad/i.test(navigator.userAgent);
@@ -36,20 +37,20 @@ function render(d) {
   const { order: o, shop } = d, at = STEPS.indexOf(o.status);
   const [title, text] = HEAD[o.status] || [];
   document.title = `${o.status === 'ready' ? 'READY ' : ''}#${o.token} · ${shop.name}`;
-  $('#app').innerHTML = `<div class="wrap stack">
+  $('#app').innerHTML = `<header class="front plainfront"><h1>${esc(shop.name)}</h1></header><div class="wrap stack">
     <p id="offline" class="note warn" hidden>No internet. This page may be out of date.</p>
-    <header class="row between"><h1>${esc(shop.name)}</h1><a class="btn" href="/s/${esc(shop.slug)}">Menu</a></header>
-    <div class="card center stack"><p class="soft">Order number for ${esc(o.name)}</p><p class="token num">#${esc(o.token)}</p>
+    <div class="card number center stack"><p class="soft">Order number for ${esc(o.name)}</p><p class="token num">#${esc(o.token)}</p>
       ${o.pickupAt ? `<p>Ready from <b>${when(o.pickupAt)}</b></p>` : ''}
       ${at >= 0 ? `<ol class="steps">${['Paid', 'Preparing', 'Ready', 'Collected'].map((s, n) => `<li class="${n <= at ? 'on' : ''}">${s}</li>`).join('')}</ol>` : ''}</div>
     ${title ? `<div class="note ${o.status === 'ready' ? 'ok' : ''}" role="status"><h2>${title}</h2><p>${text}</p></div>` : ''}
     ${o.status === 'new' ? payBlock(d) : ''}
     ${o.status === 'expired' ? `<div class="card stack"><h2>This order expired</h2><p>It was not paid in time.</p>
       <button class="full" data-act="claim">I already paid</button><a class="btn full" href="/s/${esc(shop.slug)}">Order again</a></div>` : ''}
-    <div class="card"><table>${o.lines.map(l => `<tr><td>${lineText(l)}${l.note ? `<br><span class="soft pre">“${esc(l.note)}”</span>` : ''}</td><td class="r num">${money(l.price * l.qty)}</td></tr>`).join('')}
-      <tr><td><b>Total</b></td><td class="r num"><b>${money(o.total)}</b></td></tr></table></div>
+    <div class="card"><table>${o.lines.map(l => `<tr><td style="width:58px">${draw(l.name, l.category)}</td><td>${lineText(l)}${l.note ? `<br><span class="soft pre">“${esc(l.note)}”</span>` : ''}</td><td class="r num">${money(l.price * l.qty)}</td></tr>`).join('')}
+      <tr><td colspan="2"><b>Total</b></td><td class="r num"><b>${money(o.total)}</b></td></tr></table></div>
     <div class="row">
       ${at >= 0 ? `<a class="btn grow" href="/bill/${pid}">View bill</a>` : ''}
+      <a class="btn grow" href="/s/${esc(shop.slug)}">Menu</a>
       <a class="btn grow" href="tel:${esc(shop.phone)}">Call shop</a>
       ${o.status === 'new' && !o.claimed ? '<button class="grow danger" data-act="cancel">Cancel order</button>' : ''}</div>
   </div>`;

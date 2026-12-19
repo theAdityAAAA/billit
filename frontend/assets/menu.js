@@ -1,4 +1,5 @@
 import { $, esc, money, api, toast, newId, lastPath, dietTag } from './common.js';
+import { draw, topping } from './art.js';
 
 const slug = lastPath();
 const staff = new URLSearchParams(location.search).has('staff');
@@ -48,24 +49,41 @@ const closedOnline = () => !staff && (shop.paused || !shop.upi || !shop.open);
 const clock = t => { const [h, m] = t.split(':').map(Number); return `${h % 12 || 12}${m ? ':' + String(m).padStart(2, '0') : ''} ${h < 12 ? 'am' : 'pm'}`; };
 const notice = h => (h % 24 ? `${h} hour${h > 1 ? 's' : ''}` : `${h / 24} day${h > 24 ? 's' : ''}`);
 const canOrder = i => i.available && !closedOnline();
+// The shop's own photo if there is one, otherwise a drawing made from the item's name.
+const pic = i => (i.photo ? `<img src="${esc(i.photo)}" alt="" loading="lazy">` : draw(i.name, i.category));
+const FIELDS = ['#f7a9bd', '#ffc53d', '#c5dc8f', '#9fd3e0', '#ffab7d', '#a5dcc0'];
+const fieldOf = c => FIELDS[Math.max(0, categories().indexOf(c)) % FIELDS.length];
+// One item stands for each category: a real photo if there is one, else a drawing unlike the others.
+let faces = {};
+function pickFaces() {
+  const used = new Set();
+  faces = {};
+  for (const c of categories()) {
+    const list = menu.filter(i => i.category === c && draw(i.name, c)), bright = list.filter(i => !/dark|choc/i.test(i.name));
+    faces[c] = menu.find(i => i.category === c && i.photo) || bright.find(i => !used.has(topping(i.name))) || bright[0] || list[0];
+    if (faces[c]) used.add(topping(faces[c].name));
+  }
+}
+const catPic = c => (faces[c] ? pic(faces[c]) : '');
 const inCart = i => cart.filter(l => l.id === i.id).reduce((s, l) => s + l.qty, 0);
 
-function itemCard(i) {
+function itemCard(i, n0, list) {
   const low = Math.min(...i.variants.map(v => v.price)), many = i.variants.length > 1, n = inCart(i);
   const action = !i.available ? '<span class="tag">Sold out</span>' : !canOrder(i) ? ''
     : many ? `<button class="${n ? 'primary' : 'add'} full" data-open="${i.id}" aria-label="${n ? `${n} in cart. Change` : 'Choose size for'} ${esc(i.name)}">${n ? `${n} in cart` : 'Add +'}</button>` : stepper(i, i.variants[0]);
-  return `<article class="card tile ${i.available ? '' : 'out'}">
-    ${i.photo ? `<img src="${esc(i.photo)}" alt="" loading="lazy">` : ''}
+  const p = pic(i), wide = n0 === 0 && list.length % 2 && p;      // the first one fills the row, so an odd number leaves no hole
+  return `<article class="tile ${i.available ? '' : 'out'} ${wide ? 'wide' : ''}" style="animation-delay:${Math.min(n0, 8) * 35}ms">
+    ${p ? `<div class="pic">${p}</div>` : ''}<div class="txt">
     <h3>${esc(i.name)}</h3>
     ${i.diet ? `<p>${dietTag(i.diet)}</p>` : ''}
     ${i.description ? `<p class="soft clip">${esc(i.description)}</p>` : ''}
     ${i.leadHours ? `<p class="soft">Ready in ${notice(i.leadHours)}</p>` : ''}
     <p class="price num">${many ? '<span class="soft">from</span> ' : ''}<b>${money(low)}</b>${!many && i.variants[0].label ? ` <span class="soft">${esc(i.variants[0].label)}</span>` : ''}</p>
-    ${action}</article>`;
+    </div><div class="act">${action}</div></article>`;
 }
 
 // One category at a time, or matches from the whole menu while searching.
-let category = '', query = '';
+let category = '', query = '', drawn = '';
 const categories = () => [...new Set(menu.map(i => i.category))];
 function drawItems() {
   const cats = categories(), q = query.trim().toLowerCase();
@@ -75,24 +93,30 @@ function drawItems() {
   const priceList = i => i.variants.map(v => `${v.label} ${money(v.price)}`.trim()).join(' · ');
   const same = !q && list.length > 1 && list[0].variants.length > 1 && list.every(i => priceList(i) === priceList(list[0]));
   document.querySelectorAll('[data-cat]').forEach(b => b.setAttribute('aria-current', !q && b.dataset.cat === category));
-  $('#items').innerHTML = `<div><h2>${q ? `${list.length} result${list.length === 1 ? '' : 's'}` : esc(category)}</h2>${same ? `<p class="soft num">${esc(priceList(list[0]))}</p>` : ''}</div>
-    <div class="tiles">${list.map(itemCard).join('')}</div>
-    ${!list.length ? '<p class="soft">Nothing matches. Try another name.</p>' : ''}
-    ${!q && next ? `<button class="full" data-cat="${esc(next)}" data-top="1">Next: ${esc(next)}</button>` : ''}`;
+  const field = $('#items'), key = q || category, rates = same ? list[0].variants : [];
+  field.style.setProperty('--f', fieldOf(q ? list[0]?.category : category));
+  field.innerHTML = `<h2>${q ? `${list.length} result${list.length === 1 ? '' : 's'}` : esc(category)}</h2>
+    ${rates.length ? `<dl class="rates num">${rates.map(v => `<div><dt>${esc(v.label)}</dt><dd>${money(v.price)}</dd></div>`).join('')}</dl>` : ''}
+    ${list.length ? `<div class="tiles ${list.some(pic) ? '' : 'board'}">${list.map(itemCard).join('')}</div>` : '<p class="center">Nothing matches. Try another name.</p>'}`;
+  // Animate only when the category changes, not on every tap of Add.
+  if (key === drawn) field.querySelectorAll('.tile').forEach(t => { t.style.animation = 'none'; });
+  drawn = key;
+  $('#next').innerHTML = !q && next ? `<button class="next" style="--f:${fieldOf(next)}" data-cat="${esc(next)}">${catPic(next)}<span><small>Next</small>${esc(next)}</span></button>` : '';
 }
-function showCategory(name, toTop) {
+function showCategory(name) {
   category = name;
   query = $('#search').value = '';
   drawItems();
   const bar = $('.cats'), tab = $(`.cats [data-cat="${CSS.escape(name)}"]`);
   bar.scrollTo({ left: tab.offsetLeft - (bar.clientWidth - tab.clientWidth) / 2, behavior: 'smooth' });
-  // Bring the start of the new category under the bar if it is above the screen.
-  if (toTop || $('#items').getBoundingClientRect().top < 0) scrollTo({ top: $('#items').offsetTop - bar.offsetHeight - 8 });
+  // Go straight to the food, with the categories still on screen.
+  scrollTo({ top: $('#items').offsetTop - bar.offsetHeight + 1 });
 }
 
 function drawCart() {
+  const was = !!$('#checkout');
   const count = cart.reduce((s, l) => s + l.qty, 0);
-  $('#cart').innerHTML = count && !closedOnline() ? `<div class="cartbar"><button class="primary full" id="checkout"><span>${count} item${count > 1 ? 's' : ''}</span><span class="num">View cart · ${money(total())}</span></button></div>` : '';
+  $('#cart').innerHTML = count && !closedOnline() ? `<div class="cartbar ${was ? '' : 'in'}"><button class="primary full" id="checkout"><span>${count} item${count > 1 ? 's' : ''}</span><span class="num">View cart · ${money(total())}</span></button></div>` : '';
 }
 
 function sheet(id) {
@@ -109,7 +133,8 @@ function drawSheet() {
   const d = $('.sheet');
   if (!d) return;
   const i = menu.find(x => x.id === Number(d.dataset.item));
-  d.innerHTML = `<div class="stack"><div class="row between"><h2 class="grow">${esc(i.name)}</h2>${dietTag(i.diet)}</div>
+  const p = pic(i);
+  d.innerHTML = `${p ? `<div class="show" style="--f:${fieldOf(i.category)}">${p}</div>` : ''}<div class="stack in"><div class="row between"><h2 class="grow">${esc(i.name)}</h2>${dietTag(i.diet)}</div>
     ${i.description ? `<p class="soft">${esc(i.description)}</p>` : ''}
     <div>${i.variants.map(v => `<div class="variant"><span class="grow">${esc(v.label)}</span><b class="num">${money(v.price)}</b>${stepper(i, v)}</div>`).join('')}</div>
     <button class="primary full" data-done>Done</button></div>`;
@@ -117,17 +142,23 @@ function drawSheet() {
 
 function render() {
   document.title = shop.name;
-  $('#app').innerHTML = `<div class="wrap menu stack">
-    ${staff ? '<div class="note">Counter order: take the payment first, then add it here. <a href="/">Back to orders</a></div>' : ''}
-    <header><h1>${esc(shop.name)}</h1>${shop.address ? `<p class="soft">${esc(shop.address)}</p>` : ''}</header>
+  pickFaces();
+  const cats = categories(), anyPic = cats.some(catPic);
+  // The counter shows this shop's own items, one from each category.
+  const show = staff ? [] : cats.map(c => faces[c]).filter(i => i && draw(i.name, i.category)).slice(0, 5);
+  $('#app').innerHTML = `<header class="front ${show.length < 3 ? 'plainfront' : ''}"><h1>${esc(shop.name)}</h1>${shop.address ? `<p>${esc(shop.address)}</p>` : ''}
+      ${!staff && shop.open && !closedOnline() ? `<p class="open">Open till ${clock(shop.closes)}</p>` : ''}
+      ${show.length < 3 ? '' : `<div class="counter" aria-hidden="true">${show.map(i => `<span>${draw(i.name, i.category)}</span>`).join('')}</div>`}</header>
+    <div class="info stack">${staff ? '<div class="note">Counter order: take the payment first, then add it here. <a href="/">Back to orders</a></div>' : ''}
     <div id="mine"></div>
     ${staff ? '' : !shop.open ? `<div class="note warn"><b>The shop is closed right now.</b> You can order from ${clock(shop.opens)} to ${clock(shop.closes)}.</div>`
       : closedOnline() ? '<div class="note warn">The shop is not taking online orders right now. Please ask at the counter.</div>' : ''}
-    ${menu.length ? `<input id="search" type="search" placeholder="Search the menu" aria-label="Search the menu" value="${esc(query)}">
-    <nav class="cats" aria-label="Categories">${categories().map(c => `<button data-cat="${esc(c)}">${esc(c)}</button>`).join('')}</nav>
-    <section id="items" class="stack"></section>` : '<p class="card">The menu is being added. Please check again soon.</p>'}
-    ${staff ? '' : '<p class="center"><button class="plain" id="report">Report a problem with this shop</button></p>'}
-  </div><div id="cart"></div>`;
+    ${menu.length ? `<input id="search" type="search" placeholder="Search the menu" aria-label="Search the menu" value="${esc(query)}">` : '<p class="card">The menu is being added. Please check again soon.</p>'}</div>
+    ${menu.length ? `<nav class="cats ${anyPic ? '' : 'words'}" aria-label="Categories">${cats.map(c => `<button data-cat="${esc(c)}">${anyPic ? `<span class="dot" style="--f:${fieldOf(c)}">${catPic(c)}</span>` : ''}${esc(c)}</button>`).join('')}</nav>
+    <section id="items" class="field"></section><div id="next"></div>` : ''}
+    <div class="foot soft">${menu.some(i => !i.photo && draw(i.name, i.category)) ? '<p>Drawings show the flavour. The real item may look different.</p>' : ''}
+      ${staff ? '' : '<button class="plain" id="report">Report a problem with this shop</button>'}</div><div id="cart"></div>`;
+  drawn = '';
   if (menu.length) {
     $('#search').oninput = e => { query = e.target.value; drawItems(); };
     drawItems();
@@ -153,7 +184,7 @@ function drawLines() {
   if (!d) return;
   if (!cart.length) { d.close(); return; }
   const hours = lead();
-  $('#lines', d).innerHTML = cart.map((l, n) => `<div class="line"><div class="row between" style="flex-wrap:nowrap"><span class="grow"><b>${esc(itemOf(l).name)}</b>${l.variant ? ` <span class="soft">${esc(l.variant)}</span>` : ''}<br><span class="num">${money(priceOf(l) * l.qty)}</span></span>${stepper(itemOf(l), { label: l.variant })}</div>
+  $('#lines', d).innerHTML = cart.map((l, n) => `<div class="line"><div class="row between" style="flex-wrap:nowrap">${pic(itemOf(l)) ? `<span class="thumb">${pic(itemOf(l))}</span>` : ''}<span class="grow"><b>${esc(itemOf(l).name)}</b>${l.variant ? ` <span class="soft">${esc(l.variant)}</span>` : ''}<br><span class="num">${money(priceOf(l) * l.qty)}</span></span>${stepper(itemOf(l), { label: l.variant })}</div>
       ${itemOf(l).allowNote ? `<label><small>Message on it (optional)</small><input name="note${n}" maxlength="150" value="${esc(l.note)}" placeholder="Happy Birthday…"></label>` : ''}</div>`).join('')
     + (hours ? `<p class="note">This order will be ready in about ${notice(hours)}. You will see the time after you order.</p>` : '');
   $('#sum', d).textContent = money(total());
@@ -246,7 +277,7 @@ document.addEventListener('click', e => {
     const root = $('dialog[open]') || document, same = `[data-id="${id}"][data-v="${CSS.escape(v)}"]`;
     ($(`${same}[data-by="${by}"]`, root) || $(same, root))?.focus({ preventScroll: true });
   } else if (b.dataset.open) sheet(Number(b.dataset.open));
-  else if (b.dataset.cat) showCategory(b.dataset.cat, b.dataset.top);
+  else if (b.dataset.cat) showCategory(b.dataset.cat);
   else if ('done' in b.dataset) b.closest('dialog').close();
   else if (b.id === 'checkout') checkout();
   else if (b.id === 'report') report();
