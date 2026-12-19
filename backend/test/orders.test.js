@@ -136,15 +136,32 @@ test('two staff changing the same order, skipping steps, undo', async () => {
   assert.equal((await look(pid)).order.paidAt, null);
 });
 
-test('custom cakes need notice and a phone, and get an A number', async () => {
-  const c = { items: [{ id: cake, variant: '1 kg', qty: 1, note: 'Happy Birthday <b>Asha</b>' }], expectedTotal: 85000, phone: '9876500000' };
-  assert.equal((await order(c)).status, 400);
-  assert.equal((await order({ ...c, pickupAt: later(5) })).status, 400);
-  assert.equal((await order({ ...c, pickupAt: later(30), phone: '' })).status, 400);
-  const r = await order({ ...c, pickupAt: later(30) });
+test('cakes that take time get a ready time by themselves, and an A number', async () => {
+  const c = { items: [{ id: cake, variant: '1 kg', qty: 1, note: 'Happy Birthday <b>Asha</b>' }], expectedTotal: 85000 };
+  const r = await order(c), o = (await look(r.data.pid)).order;
   assert.equal(r.status, 200);
   assert.match(r.data.token, /^A\d+$/);
-  assert.equal((await look(r.data.pid)).order.lines[0].note, 'Happy Birthday <b>Asha</b>');
+  assert.ok(o.pickupAt >= later(24) - 60e3 && o.pickupAt <= later(25));
+  assert.equal(o.lines[0].note, 'Happy Birthday <b>Asha</b>');
+  const { data: { pid } } = await order({ pickupAt: later(48), phone: '9876500000' });      // customers cannot pick a time
+  assert.equal((await look(pid)).order.pickupAt, null);
+  const staff = { clientKey: 'adv', staff: true, name: 'Ravi', payMethod: 'cash', phone: '9876500000', pickupAt: later(48), ...c };
+  assert.match((await owner.go('POST', `/api/s/${slug}/orders`, staff)).data.token, /^A\d+$/);
+});
+
+test('outside shop hours customers cannot order, but staff can', async () => {
+  const hours = (opens, closes) => owner.go('PUT', '/api/shop', { name: 'Test Cakes', opens, closes, upiId: 'test@okaxis', upiName: 'Ravi K' });
+  const hour = new Date(Date.now() + 5.5 * 3600e3).getUTCHours();
+  await hours(...(hour < 12 ? ['20:00', '21:00'] : ['01:00', '02:00']));
+  const r = await order();
+  assert.equal(r.status, 409);
+  assert.match(r.data.error, /closed/);
+  assert.equal((await order({ pickupAt: later(24), phone: '9876500000' })).status, 409);
+  assert.equal((await order({ items: [{ id: cake, variant: '1 kg', qty: 1 }], expectedTotal: 85000 })).status, 409);
+  assert.equal((await anyone.go('GET', '/api/s/' + slug)).data.shop.open, false);
+  assert.equal((await owner.go('POST', `/api/s/${slug}/orders`, { clientKey: 'late', staff: true, name: 'Walk in', payMethod: 'cash', items: [{ id: pastry, variant: '', qty: 1 }], expectedTotal: 6000 })).status, 200);
+  await hours('00:00', '23:59');
+  assert.equal((await order()).status, 200);
 });
 
 test('pause, fake order limit, counter orders', async () => {

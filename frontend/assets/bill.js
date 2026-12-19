@@ -8,7 +8,7 @@ try {
     <div class="center"><h2>${esc(shop.name)}</h2><p>${esc(shop.address)}</p><p>Phone: ${esc(shop.phone)}</p>
       ${shop.gstin ? `<p>GSTIN: ${esc(shop.gstin)}</p>` : ''}${shop.fssai ? `<p>FSSAI: ${esc(shop.fssai)}</p>` : ''}</div>
     <hr><p><b style="font-size:20px">#${esc(o.token)}</b> ${esc(o.name)}</p><p>${when(o.paidAt || o.createdAt)}</p>
-    ${o.pickupAt ? `<p>Pickup: ${when(o.pickupAt)}</p>` : ''}<hr>
+    ${o.pickupAt ? `<p>Ready from ${when(o.pickupAt)}</p>` : ''}<hr>
     <table>${o.lines.map(l => `<tr><td>${lineText(l)}${l.note ? `<br>“${esc(l.note)}”` : ''}</td><td class="r num">${money(l.price * l.qty)}</td></tr>`).join('')}
       <tr><td><b>Total</b></td><td class="r num"><b>${money(o.total)}</b></td></tr></table><hr>
     <p class="center"><b>${PAID.includes(o.status) ? `Paid by ${o.payMethod === 'upi' ? 'UPI' : 'cash'}` : o.status === 'refunded' ? 'REFUNDED' : 'NOT PAID'}</b></p>

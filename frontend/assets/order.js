@@ -40,7 +40,7 @@ function render(d) {
     <p id="offline" class="note warn" hidden>No internet. This page may be out of date.</p>
     <header class="row between"><h1>${esc(shop.name)}</h1><a class="btn" href="/s/${esc(shop.slug)}">Menu</a></header>
     <div class="card center stack"><p class="soft">Order number for ${esc(o.name)}</p><p class="token num">#${esc(o.token)}</p>
-      ${o.pickupAt ? `<p>Pickup: <b>${when(o.pickupAt)}</b></p>` : ''}
+      ${o.pickupAt ? `<p>Ready from <b>${when(o.pickupAt)}</b></p>` : ''}
       ${at >= 0 ? `<ol class="steps">${['Paid', 'Preparing', 'Ready', 'Collected'].map((s, n) => `<li class="${n <= at ? 'on' : ''}">${s}</li>`).join('')}</ol>` : ''}</div>
     ${title ? `<div class="note ${o.status === 'ready' ? 'ok' : ''}" role="status"><h2>${title}</h2><p>${text}</p></div>` : ''}
     ${o.status === 'new' ? payBlock(d) : ''}

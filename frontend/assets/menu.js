@@ -44,7 +44,9 @@ function stepper(i, v) {
   return `<span class="step"><button ${data} data-by="-1" aria-label="Remove one ${name}">−</button><b class="num">${l.qty}</b><button ${data} data-by="1" aria-label="Add one more ${name}">+</button></span>`;
 }
 
-const closedOnline = () => !staff && (shop.paused || !shop.upi);
+const closedOnline = () => !staff && (shop.paused || !shop.upi || !shop.open);
+const clock = t => { const [h, m] = t.split(':').map(Number); return `${h % 12 || 12}${m ? ':' + String(m).padStart(2, '0') : ''} ${h < 12 ? 'am' : 'pm'}`; };
+const notice = h => (h % 24 ? `${h} hour${h > 1 ? 's' : ''}` : `${h / 24} day${h > 24 ? 's' : ''}`);
 const canOrder = i => i.available && !closedOnline();
 const inCart = i => cart.filter(l => l.id === i.id).reduce((s, l) => s + l.qty, 0);
 
@@ -57,7 +59,7 @@ function itemCard(i) {
     <h3>${esc(i.name)}</h3>
     ${i.diet ? `<p>${dietTag(i.diet)}</p>` : ''}
     ${i.description ? `<p class="soft clip">${esc(i.description)}</p>` : ''}
-    ${i.leadHours ? `<p class="soft">${i.leadHours} hours notice</p>` : ''}
+    ${i.leadHours ? `<p class="soft">Ready in ${notice(i.leadHours)}</p>` : ''}
     <p class="price num">${many ? '<span class="soft">from</span> ' : ''}<b>${money(low)}</b>${!many && i.variants[0].label ? ` <span class="soft">${esc(i.variants[0].label)}</span>` : ''}</p>
     ${action}</article>`;
 }
@@ -90,7 +92,7 @@ function showCategory(name, toTop) {
 
 function drawCart() {
   const count = cart.reduce((s, l) => s + l.qty, 0);
-  $('#cart').innerHTML = count ? `<div class="cartbar"><button class="primary full" id="checkout"><span>${count} item${count > 1 ? 's' : ''}</span><span class="num">View cart · ${money(total())}</span></button></div>` : '';
+  $('#cart').innerHTML = count && !closedOnline() ? `<div class="cartbar"><button class="primary full" id="checkout"><span>${count} item${count > 1 ? 's' : ''}</span><span class="num">View cart · ${money(total())}</span></button></div>` : '';
 }
 
 function sheet(id) {
@@ -119,8 +121,8 @@ function render() {
     ${staff ? '<div class="note">Counter order: take the payment first, then add it here. <a href="/">Back to orders</a></div>' : ''}
     <header><h1>${esc(shop.name)}</h1>${shop.address ? `<p class="soft">${esc(shop.address)}</p>` : ''}</header>
     <div id="mine"></div>
-    ${closedOnline() ? '<div class="note warn">The shop is not taking online orders right now. Please ask at the counter.</div>'
-      : !shop.open && !staff ? `<div class="note warn">Closed right now. Open ${shop.opens} to ${shop.closes}. You can still order for a later pickup time.</div>` : ''}
+    ${staff ? '' : !shop.open ? `<div class="note warn"><b>The shop is closed right now.</b> You can order from ${clock(shop.opens)} to ${clock(shop.closes)}.</div>`
+      : closedOnline() ? '<div class="note warn">The shop is not taking online orders right now. Please ask at the counter.</div>' : ''}
     ${menu.length ? `<input id="search" type="search" placeholder="Search the menu" aria-label="Search the menu" value="${esc(query)}">
     <nav class="cats" aria-label="Categories">${categories().map(c => `<button data-cat="${esc(c)}">${esc(c)}</button>`).join('')}</nav>
     <section id="items" class="stack"></section>` : '<p class="card">The menu is being added. Please check again soon.</p>'}
@@ -145,39 +147,39 @@ async function loadMine() {
   showMine();
 }
 
+// Draws the cart inside the order form, so quantities can be changed there too.
+function drawLines() {
+  const d = $('#order');
+  if (!d) return;
+  if (!cart.length) { d.close(); return; }
+  const hours = lead();
+  $('#lines', d).innerHTML = cart.map((l, n) => `<div class="line"><div class="row between" style="flex-wrap:nowrap"><span class="grow"><b>${esc(itemOf(l).name)}</b>${l.variant ? ` <span class="soft">${esc(l.variant)}</span>` : ''}<br><span class="num">${money(priceOf(l) * l.qty)}</span></span>${stepper(itemOf(l), { label: l.variant })}</div>
+      ${itemOf(l).allowNote ? `<label><small>Message on it (optional)</small><input name="note${n}" maxlength="150" value="${esc(l.note)}" placeholder="Happy Birthday…"></label>` : ''}</div>`).join('')
+    + (hours ? `<p class="note">This order will be ready in about ${notice(hours)}. You will see the time after you order.</p>` : '');
+  $('#sum', d).textContent = money(total());
+}
+
 const toInput = ms => new Date(ms + 5.5 * 3600e3).toISOString().slice(0, 16);      // India time
 function checkout() {
-  const hours = lead(), canNow = staff || (!hours && shop.open);
-  const last = store.get('me', {});
-  const d = document.createElement('dialog');
+  const last = store.get('me', {}), d = document.createElement('dialog');
+  d.id = 'order';
   d.innerHTML = `<form class="stack">
-    <div class="row between"><h2>Your order</h2><button type="button" class="plain" data-close>Close</button></div>
-    ${cart.map((l, n) => `<div><div class="row between"><span class="grow">${l.qty} × ${esc(itemOf(l).name)} ${l.variant ? `(${esc(l.variant)})` : ''}</span><b class="num">${money(priceOf(l) * l.qty)}</b></div>
-      ${itemOf(l).allowNote ? `<label><small>Message on cake or special request</small><input name="note${n}" maxlength="150" value="${esc(l.note)}" placeholder="Happy Birthday…"></label>` : ''}</div>`).join('')}
-    <div class="row between" style="border-top:1px solid var(--line);padding-top:10px"><b>Total</b><b class="num">${money(total())}</b></div>
-    <label>Name <small>(we call this with your order number)</small><input name="name" required maxlength="40" autocomplete="given-name" value="${staff ? '' : esc(last.name)}"></label>
-    <div><label>Pickup</label><div class="choice">
-      <label><input type="radio" name="pickup" value="now" ${canNow ? 'checked' : 'disabled'}> As soon as ready</label>
-      <label><input type="radio" name="pickup" value="later" ${canNow ? '' : 'checked'}> Choose time</label></div>
-      ${canNow ? '' : `<p class="soft">${hours ? `This order needs at least ${hours} hours.` : 'The shop is closed right now.'}</p>`}</div>
-    <label id="later">Pickup date and time <small>(${shop.opens} to ${shop.closes})</small><input type="datetime-local" name="at" min="${toInput(Date.now() + hours * 3600e3)}" max="${toInput(Date.now() + 59 * 86400e3)}"></label>
-    <label>Mobile number <small id="phoneHint"></small><input name="phone" type="tel" inputmode="numeric" autocomplete="tel-national" maxlength="15" value="${staff ? '' : esc(last.phone)}"></label>
+    <div class="row between"><h2>Your order</h2><button type="button" class="plain" data-close>Add more</button></div>
+    <div id="lines"></div>
+    <div class="row between total"><b>Total</b><b class="num" id="sum"></b></div>
+    <label>${staff ? 'Customer name' : 'Your name'}<input name="name" required maxlength="40" autocomplete="given-name" value="${staff ? '' : esc(last.name)}"></label>
     ${staff ? `<div><label>Paid by</label><div class="choice"><label><input type="radio" name="pay" value="upi" checked> UPI</label>
-      <label><input type="radio" name="pay" value="cash"> Cash</label></div></div>` : '<p class="note">You pay by UPI on the next screen. The shop gets your order after you pay.</p>'}
+      <label><input type="radio" name="pay" value="cash"> Cash</label></div></div>
+    <details><summary>For another day (optional)</summary><div class="stack" style="padding-top:10px">
+      <label>Pickup date and time <small>(${clock(shop.opens)} to ${clock(shop.closes)})</small><input type="datetime-local" name="at" min="${toInput(Date.now())}" max="${toInput(Date.now() + 59 * 86400e3)}"></label>
+      <label>Mobile number<input name="phone" type="tel" inputmode="numeric" autocomplete="off" maxlength="15"></label></div></details>` : ''}
     <p class="error" role="alert" hidden></p>
-    <button class="primary full">${staff ? 'Add to queue' : 'Continue to payment'} · ${money(total())}</button>
+    <button class="primary full">${staff ? 'Add to queue' : 'Order and pay by UPI'}</button>
+    ${staff ? '' : '<p class="soft center">The shop gets your order after you pay.</p>'}
   </form>`;
   document.body.append(d);
   const f = $('form', d), err = $('.error', d);
-  const sync = () => {
-    const later = f.pickup.value === 'later';
-    $('#later', d).hidden = !later;
-    f.at.required = later;
-    f.phone.required = later && !staff;
-    $('#phoneHint', d).textContent = later && !staff ? '(so the shop can reach you)' : '(optional)';
-  };
-  sync();
-  f.onchange = sync;
+  drawLines();
   f.oninput = () => cart.forEach((l, n) => { if (f['note' + n]) l.note = f['note' + n].value; });
   $('[data-close]', d).onclick = () => d.close();
   d.onclose = () => { store.set(cartKey, cart); d.remove(); };
@@ -188,14 +190,14 @@ function checkout() {
     err.hidden = true;
     try {
       const r = await api('POST', `/api/s/${slug}/orders`, {
-        clientKey: orderKey, device, staff, name: f.name.value, phone: f.phone.value, payMethod: staff ? f.pay.value : 'upi',
-        pickupAt: f.pickup.value === 'later' ? Date.parse(f.at.value + ':00+05:30') : null,
+        clientKey: orderKey, device, staff, name: f.name.value, payMethod: staff ? f.pay.value : 'upi',
+        ...(staff ? { phone: f.phone.value, pickupAt: f.at.value ? Date.parse(f.at.value + ':00+05:30') : null } : {}),
         items: cart, expectedTotal: total(),
       });
       cart = [];
       save();
       if (staff) { location.href = '/?added=' + r.token; return; }
-      store.set('me', { name: f.name.value, phone: f.phone.value });
+      store.set('me', { name: f.name.value });
       store.set(ordersKey, [r.pid, ...store.get(ordersKey, [])].slice(0, 10));
       location.href = `/o/${r.pid}`;
     } catch (e2) {
@@ -240,7 +242,8 @@ document.addEventListener('click', e => {
     drawItems();
     drawCart();
     drawSheet();
-    const root = $('.sheet') || document, same = `[data-id="${id}"][data-v="${CSS.escape(v)}"]`;
+    drawLines();
+    const root = $('dialog[open]') || document, same = `[data-id="${id}"][data-v="${CSS.escape(v)}"]`;
     ($(`${same}[data-by="${by}"]`, root) || $(same, root))?.focus({ preventScroll: true });
   } else if (b.dataset.open) sheet(Number(b.dataset.open));
   else if (b.dataset.cat) showCategory(b.dataset.cat, b.dataset.top);
@@ -250,5 +253,8 @@ document.addEventListener('click', e => {
 });
 // Coming back with the browser's Back button should show the current cart and orders.
 addEventListener('pageshow', e => { if (e.persisted) location.reload(); });
+
+// While the shop is closed, check each minute so the page opens by itself.
+setInterval(() => { if (shop && !shop.open && !staff && !document.hidden) load().then(() => shop.open && render()).catch(() => {}); }, 60000);
 
 load().then(() => { render(); loadMine(); }).catch(e => { $('#app').innerHTML = `<div class="wrap"><p class="card">${esc(e.message)}</p></div>`; });

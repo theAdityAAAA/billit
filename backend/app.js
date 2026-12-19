@@ -214,6 +214,13 @@ async function roomFor(shopId, extra) {
   if (live + extra > MAX_ITEMS || every + extra > MAX_ROWS) fail(409, `A menu can have up to ${MAX_ITEMS} items. Delete some first.`);
 }
 
+// When an order with items that need notice will be ready: after the notice, and while the shop is open.
+function readyTime(shop, hours, now) {
+  const t = Math.ceil((now + hours * HOUR) / (15 * MIN)) * 15 * MIN, day = dayStart(istDay(t)), [h, m] = shop.opens.split(':');
+  const opening = day + h * HOUR + m * MIN;
+  return istTime(t) > shop.closes ? opening + DAY : Math.max(t, opening);
+}
+
 async function placeOrder(ctx, shop) {
   const b = ctx.body, now = Date.now(), staff = !!b.staff;
   if (staff && (await owner(ctx)).id !== shop.id) fail(403, 'Not your shop');
@@ -225,7 +232,8 @@ async function placeOrder(ctx, shop) {
   if (dup) return dup;
 
   if (shop.blocked) fail(403, 'This shop is not taking orders');
-  if (shop.paused && !staff) fail(409, 'The shop has paused new orders. Please try again in a little while.');
+  if (shop.paused && !staff) fail(409, 'The shop has paused new orders. Please try again in a little while.', { menuChanged: true });
+  if (!staff && !isOpen(shop)) fail(409, 'The shop is closed right now, so it is not taking orders.', { menuChanged: true });
   const name = str(b.name, 40, 'Name');
   // Customers pay by UPI before the shop sees the order. Only staff can enter cash sales.
   const payMethod = staff && b.payMethod === 'cash' ? 'cash' : 'upi';
@@ -247,18 +255,16 @@ async function placeOrder(ctx, shop) {
   });
   if (b.expectedTotal !== total) fail(409, 'A price has changed. Please check your cart and try again.', { menuChanged: true });
 
+  // Customers are never asked for a time. Staff can book an order for another day.
   let pickupAt = null;
-  if (b.pickupAt) {
+  if (!staff) pickupAt = lead ? readyTime(shop, lead, now) : null;
+  else if (b.pickupAt) {
     pickupAt = Math.round(Number(b.pickupAt));
     if (!Number.isFinite(pickupAt) || pickupAt < now - 5 * MIN || pickupAt > now + 60 * DAY) fail(400, 'Choose a pickup time within the next 60 days');
-    if (pickupAt < now + lead * HOUR - 5 * MIN && !staff) fail(400, `This order needs at least ${lead} hours notice`);
     const t = istTime(pickupAt);
     if (t < shop.opens || t > shop.closes) fail(400, `Pickup must be between ${shop.opens} and ${shop.closes}`);
-  } else if (!staff) {
-    if (lead) fail(400, `This order needs at least ${lead} hours notice. Choose a pickup time.`);
-    if (!isOpen(shop)) fail(409, 'The shop is closed right now. Choose a later pickup time.');
   }
-  const phone = phoneOf(b.phone, !!pickupAt && !staff);
+  const phone = staff ? phoneOf(b.phone, false) : '';
   const device = staff ? '' : str(b.device, 60, 'Device');
   if (!staff) {
     await expire(shop.id);

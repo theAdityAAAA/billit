@@ -147,7 +147,7 @@ function drawMenu() {
     ${cats.map(c => `<section class="stack"><h2>${esc(c)}</h2>${menu.filter(i => i.category === c).map(i => `<div class="card item">
       ${i.photo ? `<img src="${esc(i.photo)}" alt="">` : ''}<div class="grow"><h3>${esc(i.name)} ${dietTag(i.diet)}</h3>
       <p class="num">${i.variants.map(v => `${v.label ? esc(v.label) + ' ' : ''}${money(v.price)}`).join(' · ')}</p>
-      ${i.leadHours ? `<p class="soft">Needs ${i.leadHours} hours notice</p>` : ''}
+      ${i.leadHours ? `<p class="soft">Ready in ${i.leadHours} hours</p>` : ''}
       <div class="row between"><label class="check"><input type="checkbox" data-avail="${i.id}" ${i.available ? 'checked' : ''}> Available</label>
       <span><button class="plain" data-edit="${i.id}">Edit</button><button class="plain danger" data-del="${i.id}">Delete</button></span></div></div></div>`).join('')}</section>`).join('')}</div>`;
 }
@@ -163,7 +163,7 @@ function itemForm(i) {
       <button type="button" class="plain" id="more">Add another size</button><p class="soft">To remove a size, clear its price and size.</p></div>
     <label>Egg<select name="diet"><option value="">Don't show</option><option value="eggless">Eggless</option><option value="egg">Contains egg</option></select></label>
     <label>Description <small>(optional)</small><input name="description" maxlength="200" value="${esc(i?.description)}"></label>
-    <label>Notice needed, in hours <small>(0 means ready now, 24 means a day before)</small><input name="leadHours" type="number" min="0" max="336" value="${i?.leadHours || 0}"></label>
+    <label>Time needed to make it, in hours <small>(0 means ready now, 24 means a day)</small><input name="leadHours" type="number" min="0" max="336" value="${i?.leadHours || 0}"></label>
     <label class="check"><input type="checkbox" name="allowNote" ${i?.allowNote ? 'checked' : ''}> Let customers write a message, like on a cake</label>
     <label>Photo <small>(optional)</small><input name="photo" type="file" accept="image/*"></label>
     <p class="error" role="alert" hidden></p>
@@ -253,7 +253,7 @@ function reviewMenu(d, items, failed, fromPhoto) {
         <td><input data-f="prices" aria-label="Prices" value="${esc(showPrices(i.variants))}" placeholder="500 g 450, 1 kg 850"></td>
         <td><select data-f="diet" aria-label="Egg" style="width:auto"><option value="">-</option><option value="eggless" ${i.diet === 'eggless' ? 'selected' : ''}>Eggless</option><option value="egg" ${i.diet === 'egg' ? 'selected' : ''}>Egg</option></select></td></tr>`;
     }).join('')}</tbody></table></div>
-    <p class="soft">If a cake needs notice, or a message on it, tap Edit on that item after saving.</p>
+    <p class="soft">If a cake takes hours to make, or can have a message on it, tap Edit on that item after saving.</p>
     <p class="error" role="alert" hidden></p>
     <div class="row"><button class="primary grow">Save to menu</button><button type="button" data-close>Cancel</button></div></form>`;
   const rows = [...d.querySelectorAll('tbody tr')];
