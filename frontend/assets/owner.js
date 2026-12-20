@@ -17,6 +17,7 @@ function welcome(mode = 'register') {
       <label>Password ${reg ? '<small>(at least 8 characters)</small>' : ''}<input name="password" type="password" required ${reg ? 'minlength="8"' : ''} maxlength="100" autocomplete="${reg ? 'new' : 'current'}-password"></label>
       ${reg ? '<label>UPI ID for payments <small>(needed before customers can order)</small><input name="upiId" maxlength="100" autocapitalize="none" placeholder="shopname@okaxis"></label>' : ''}
       <p class="error" role="alert" hidden></p>
+      ${reg ? '<p class="soft">Free for 3 months, then ₹105 a month. By registering you agree to the <a href="/terms">terms</a> and <a href="/privacy">privacy policy</a>.</p>' : ''}
       <button class="primary full">${reg ? 'Create my shop' : 'Log in'}</button></form>
     <p class="center"><button class="plain" id="swap">${reg ? 'I already have a shop. Log in' : 'Register a new shop'}</button></p>
     ${reg ? '' : '<p class="soft center">Forgot your password? Contact the Billit team to reset it.</p>'}</div>`;
@@ -39,16 +40,26 @@ function submit(form, fn) {
   };
 }
 
-async function reload() { ({ shop, menu, ...links } = await api('GET', '/api/me')); }
+let plan;
+const planDay = () => new Date(plan.until).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata', day: 'numeric', month: 'long', year: 'numeric' });
+async function reload() { ({ shop, menu, plan, ...links } = await api('GET', '/api/me')); }
 
 // ---------- frame ----------
 const TABS = { orders: 'Orders', menu: 'Menu', qr: 'QR code', reports: 'Reports', shop: 'Shop' };
 function frame() {
+  $('#sitefoot')?.remove();      // only for visitors who are not logged in
   $('#app').innerHTML = `<header class="brandbar noprint"><img class="logo" src="/logo-on-pink.svg" alt="Billit"><b>${esc(shop.name)}</b></header><nav class="tabs noprint">${Object.entries(TABS).map(([k, v]) => `<button data-tab="${k}" aria-current="${k === tab}">${v}</button>`).join('')}</nav>
     <p id="offline" class="note warn noprint" style="margin:10px 16px 0" hidden>No internet. Orders are not updating.</p>
     <div id="alert" class="noprint" style="margin:10px 16px 0"></div><main id="main" class="wrap ${tab === 'orders' ? 'wide' : ''}"></main>`;
-  ({ orders: drawOrders, menu: drawMenu, qr: drawQr, reports: drawReports, shop: drawShop })[tab]();
+  if (plan.locked && ['menu', 'qr', 'reports'].includes(tab)) drawLocked();
+  else ({ orders: drawOrders, menu: drawMenu, qr: drawQr, reports: drawReports, shop: drawShop })[tab]();
   drawAlert();
+}
+
+// When the plan has ended, staff can still finish orders that came in before.
+function drawLocked() {
+  $('#main').innerHTML = `<div class="card stack center"><h1>Your shop is locked</h1><p>Your ${plan.free ? 'free months' : 'Billit plan'} ended on ${planDay()}. Customers cannot order until you pay.</p>
+    <p class="soft">Your menu, orders and reports are safe and come back as soon as you pay.</p><a class="btn primary full" href="/plan">Pay ${money(plan.price)} a month</a></div>`;
 }
 
 // ---------- orders ----------
@@ -62,6 +73,8 @@ async function refresh() {
     $('#offline').hidden = true;
     if (ask < shown) return;      // a newer list is already on screen
     shown = ask;
+    if (next.plan.locked !== plan.locked) { plan = next.plan; ordersKey = key; orders = next; frame(); return; }
+    plan = next.plan;
     if (key !== ordersKey) {
       ordersKey = key;
       orders = next;
@@ -81,6 +94,8 @@ function drawAlert() {
   if (!box) return;
   document.title = n ? `(${n}) new order · Billit` : `${shop.name} · Billit`;
   const html = (shop.blocked ? '<p class="note warn">Your shop is blocked and cannot take orders. Please contact the Billit team.</p>' : '')
+    + (plan.locked ? `<p class="note warn"><b>Your shop is locked because your ${plan.free ? 'free months have' : 'Billit plan has'} ended.</b> You can finish the orders you already have. <a href="/plan">Pay to open it again</a></p>`
+      : plan.soon ? `<p class="note warn">Your ${plan.free ? 'free months end' : 'Billit plan ends'} on <b>${planDay()}</b>. <a href="/plan">Pay ${money(plan.price)} a month</a> to keep your shop open.</p>` : '')
     + (n ? `<button class="primary full" data-act="seen">${n} new order${n > 1 ? 's' : ''}. Tap to stop the sound</button>` : '')
     + (shop.gateway && orders?.gatewayError ? '<p class="note warn"><b>Customers cannot pay right now.</b> Razorpay is refusing your keys. Open the Shop tab and connect it again.</p>' : '')
     + (shop.gateway?.test ? '<p class="note warn"><b>Razorpay is in test mode.</b> Orders marked paid are only tests, and no real money arrives. Do not give out food for them.</p>' : '')
@@ -125,7 +140,7 @@ function drawOrders() {
   const tabs = [['now', `Today (${now.length})`], ['later', `Advance (${later.length})`], ['done', 'Finished'], ['unpaid', 'Not paid']];
   $('#main').innerHTML = `<div class="stack"><div class="row between">
       <div class="row">${tabs.map(([k, v]) => `<button data-view="${k}" class="${k === view ? 'primary' : ''}">${v}</button>`).join('')}</div>
-      <div class="row"><a class="btn" href="/s/${esc(shop.slug)}?staff=1">Add counter order</a><button data-act="pause">${orders.paused ? 'Resume orders' : 'Pause orders'}</button></div></div>
+      <div class="row">${plan.locked ? '' : `<a class="btn" href="/s/${esc(shop.slug)}?staff=1">Add counter order</a>`}<button data-act="pause">${orders.paused ? 'Resume orders' : 'Pause orders'}</button></div></div>
     ${orders.paused ? '<p class="note warn">Orders are paused. Customers can see the menu but cannot order.</p>' : ''}
     ${view === 'now' ? `<div class="queue">${col('Check payment', 'new')}${col('To prepare', 'paid')}${col('Preparing', 'preparing')}${col('Ready', 'ready')}</div>`
       : `${view === 'unpaid' ? `<p class="note">These customers did not finish paying, so nothing needs to be made. ${shop.gateway ? 'Billit keeps checking them with Razorpay and moves an order to the queue if its payment arrives.' : 'If someone paid but their order is missing, find it here by number or name and check your UPI app first.'}</p>` : ''}<div class="queue">${({ later, done: orders.done, unpaid: orders.unpaid })[view].map(orderCard).join('') || '<p class="soft">Nothing here yet.</p>'}</div>`}</div>`;
@@ -333,7 +348,7 @@ const gatewayCard = s => `<form id="gateway" class="card stack"><h2>Automatic pa
     <p class="error" role="alert" hidden></p><button class="primary">Connect Razorpay</button>`}</form>`;
 function drawShop() {
   const s = shop;
-  $('#main').innerHTML = `<div class="stack"><h1>Shop details</h1><form id="details" class="card stack">
+  $('#main').innerHTML = `<div class="stack"><div class="card row between"><div><h2>Your Billit plan</h2><p>${plan.locked ? 'Ended on' : plan.free ? 'Free until' : 'Paid until'} <b>${planDay()}</b>. Then ${money(plan.price)} a month.</p></div><a class="btn" href="/plan">See plan</a></div><h1>Shop details</h1><form id="details" class="card stack">
       <label>Shop name<input name="name" required maxlength="60" value="${esc(s.name)}"></label>
       <label>Address<input name="address" maxlength="200" value="${esc(s.address)}"></label>
       <div class="row"><label class="grow">Opens<input type="time" name="opens" required value="${s.opens}"></label><label class="grow">Closes<input type="time" name="closes" required value="${s.closes}"></label></div>

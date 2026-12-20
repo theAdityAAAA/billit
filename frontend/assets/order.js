@@ -1,5 +1,6 @@
 import { $, esc, money, api, toast, poll, beep, lastPath, when, lineText } from './common.js';
 import { draw } from './art.js';
+import { loadRazorpay, openRazorpay } from './razorpay.js';
 
 const pid = lastPath();
 const phone = /Android|iPhone|iPad/i.test(navigator.userAgent);
@@ -31,14 +32,6 @@ const HEAD = {
 };
 
 // ---------- automatic payment (Razorpay) ----------
-let loading;
-const loadRazorpay = () => (loading ??= new Promise((ok, no) => {
-  const s = document.createElement('script');
-  s.src = 'https://checkout.razorpay.com/v1/checkout.js';
-  s.onload = ok;
-  s.onerror = () => { loading = null; s.remove(); no(new Error('The payment window could not open. Check your internet and try again.')); };
-  document.head.append(s);
-}));
 // The browser only asks "is it paid yet?". The server gets the real answer from Razorpay.
 async function confirmPaid(tries) {
   const box = $('#checking');
@@ -52,13 +45,10 @@ async function confirmPaid(tries) {
 }
 async function payNow() {
   const [p] = await Promise.all([api('POST', `/api/o/${pid}/pay`, {}), loadRazorpay()]);
-  new Razorpay({
-    key: p.key, order_id: p.orderId, amount: p.amount, currency: 'INR', name: p.shop, description: `Order ${p.token}`,
-    prefill: { name: p.name }, theme: { color: '#c4155a' }, timeout: p.seconds,
-    config: { display: { blocks: { upi: { name: 'Pay by UPI', instruments: [{ method: 'upi' }] } }, sequence: ['block.upi'], preferences: { show_default_blocks: false } } },
-    handler: () => confirmPaid(12),
-    modal: { ondismiss: () => confirmPaid(2) },      // some people pay in their app and then close this window
-  }).open();
+  await openRazorpay(p, {
+    upiOnly: true, seconds: p.seconds, name: p.shop, description: `Order ${p.token}`, prefill: { name: p.name },
+    done: () => confirmPaid(12), closed: () => confirmPaid(2),      // some people pay in their app and then close this window
+  });
 }
 const autoBlock = (o, auto) => `<div class="card stack center"><h2>Pay ${money(o.total)} by UPI</h2>
     ${auto.test ? '<p class="note warn"><b>Test mode.</b> This shop is trying out payments. No real money is taken.</p>' : ''}

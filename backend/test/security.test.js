@@ -181,3 +181,11 @@ test('a flood from one address is turned away while others carry on', async () =
   assert.ok(codes.filter(c => c === 429).length >= 100);
   assert.equal((await customer('GET', '/api/s/' + slug)).status, 200);
 });
+
+test('the information pages open without a login and can be found by search engines', async () => {
+  for (const p of ['about', 'pricing', 'contact', 'terms', 'privacy', 'refunds']) {
+    const r = await customer('GET', '/' + p);
+    assert.equal(r.status, 200, p);
+    assert.equal(r.headers.get('x-robots-tag'), null, p);
+  }
+});

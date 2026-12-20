@@ -6,6 +6,7 @@ import QRCode from 'qrcode';
 import { get, all, run, tx, log, isDuplicate, DATA_DIR } from './db.js';
 import { readMenu, ReaderError } from './menu-reader.js';
 import * as gateway from './gateway.js';
+import * as plan from './plan.js';
 
 const FRONTEND = path.join(import.meta.dirname, '..', 'frontend');
 const MIN = 60_000, HOUR = 60 * MIN, DAY = 24 * HOUR;
@@ -153,9 +154,9 @@ const ownerShop = s => ({
   gateway: s.gateway_key ? { key: s.gateway_key, test: isTest(s), error: !!s.gateway_error } : null,
 });
 const isOpen = s => { const t = istTime(Date.now()); return t >= s.opens && t < s.closes; };
-const publicShop = s => ({
+const publicShop = (s, locked) => ({
   name: s.name, slug: s.slug, address: s.address, phone: s.phone, opens: s.opens, closes: s.closes,
-  open: isOpen(s), paused: !!s.paused || !!s.blocked, upi: canPay(s),
+  open: isOpen(s), paused: !!s.paused || !!s.blocked || !!locked, upi: canPay(s),
 });
 const itemOut = i => ({
   id: i.id, category: i.category, name: i.name, description: i.description, diet: i.diet, variants: JSON.parse(i.variants),
@@ -179,6 +180,45 @@ async function orderByPid(pid) {
   if (o.status !== 'new' || o.claimed_at || o.created_at >= Date.now() - PAY_WITHIN) return o;
   await expire(o.shop_id);
   return find();
+}
+
+// ---------- what shops pay for Billit ----------
+// The team's own Razorpay account. Until it is set up nobody can pay, so nobody is locked out.
+const billitKeys = () => (process.env.BILLIT_RAZORPAY_KEY_ID && process.env.BILLIT_RAZORPAY_KEY_SECRET
+  ? { id: process.env.BILLIT_RAZORPAY_KEY_ID.trim(), secret: process.env.BILLIT_RAZORPAY_KEY_SECRET.trim() } : null);
+const isLocked = s => !!billitKeys() && plan.timeIsUp(s);
+const ENDED = 'Your Billit plan has ended. Pay to open your shop again.';
+async function openOwner(ctx) {
+  const s = await owner(ctx);
+  if (isLocked(s)) fail(402, ENDED, { locked: true });
+  return s;
+}
+const planOf = s => ({ until: plan.paidUntil(s), free: !s.paid_until, left: plan.daysLeft(s), soon: !!billitKeys() && plan.daysLeft(s) <= plan.WARN_DAYS, locked: isLocked(s), price: plan.PRICE });
+// A new period starts when the old one ends, or today if it has already ended.
+async function extend(id, months) {
+  const s = await get('SELECT * FROM shops WHERE id=? FOR UPDATE', id);
+  await run('UPDATE shops SET paid_until=? WHERE id=?', plan.addMonths(Math.max(plan.paidUntil(s), Date.now()), months), id);
+}
+// Asks Razorpay about payments this shop has started. Returns true if one has gone through. Nothing the browser says is trusted.
+async function checkPlan(shopId, gap) {
+  const keys = billitKeys(), now = Date.now();
+  if (!keys) return false;
+  const rows = await all("SELECT * FROM plan_payments WHERE shop_id=? AND gateway_payment='' AND created_at>? AND checked_at<? ORDER BY id DESC LIMIT 5", shopId, now - 4 * DAY, now - gap);
+  const paid = await Promise.all(rows.map(async p => {
+    await run('UPDATE plan_payments SET checked_at=? WHERE id=?', now, p.id);
+    try {
+      const payment = await gateway.findPayment(keys, p.gateway_order, p.amount);
+      if (!payment) return false;
+      return await tx(async () => {
+        // Only the first answer counts, so a payment can never add its months twice.
+        if (!await get("UPDATE plan_payments SET gateway_payment=?, paid_at=? WHERE id=? AND gateway_payment='' RETURNING id", payment, now, p.id)) return true;
+        await extend(shopId, p.months);
+        await log('owner', shopId, 'plan_paid', `${p.months} month${p.months > 1 ? 's' : ''}, ₹${p.amount / 100}`);
+        return true;
+      });
+    } catch (e) { if (!(e instanceof gateway.GatewayError)) throw e; console.error('Plan payment check:', e.message); return false; }
+  }));
+  return paid.includes(true);
 }
 
 // ---------- automatic payments ----------
@@ -255,7 +295,7 @@ function itemInput(b) {
   ];
 }
 const myItem = async ctx => {
-  const s = await owner(ctx);
+  const s = await openOwner(ctx);
   return (await get('SELECT * FROM items WHERE id=? AND shop_id=? AND deleted=0', idOf(ctx.params.id), s.id)) || fail(404, 'Item not found');
 };
 const addItem = async (shopId, b) => (await get(`INSERT INTO items (category,name,description,diet,variants,lead_hours,allow_note,shop_id,created_at)
@@ -284,6 +324,7 @@ async function placeOrder(ctx, shop) {
   if (dup) return dup;
 
   if (shop.blocked) fail(403, 'This shop is not taking orders');
+  if (isLocked(shop)) fail(...(staff ? [402, ENDED] : [409, 'This shop is not taking online orders right now. Please order at the counter.', { menuChanged: true }]));
   if (shop.paused && !staff) fail(409, 'The shop has paused new orders. Please try again in a little while.', { menuChanged: true });
   if (!staff && !isOpen(shop)) fail(409, 'The shop is closed right now, so it is not taking orders.', { menuChanged: true });
   const name = str(b.name, 40, 'Name');
@@ -449,8 +490,10 @@ on('POST', '/api/password', async ctx => {
   return OK;
 });
 on('GET', '/api/me', async ctx => {
-  const s = await owner(ctx), base = origin(ctx.req);
-  return { shop: ownerShop(s), menu: await menuOf(s.id), shopUrl: `${base}/s/${s.slug}`, boardUrl: `${base}/board/${s.slug}` };
+  let s = await owner(ctx);
+  const base = origin(ctx.req);
+  if (await checkPlan(s.id, 5000)) s = await shopById(s.id);      // someone may have paid and closed the page
+  return { shop: ownerShop(s), plan: planOf(s), menu: await menuOf(s.id), shopUrl: `${base}/s/${s.slug}`, boardUrl: `${base}/board/${s.slug}` };
 });
 on('POST', '/api/pause', async ctx => { await run('UPDATE shops SET paused=? WHERE id=?', ctx.body.paused ? 1 : 0, (await owner(ctx)).id); return OK; });
 on('PUT', '/api/shop', async ctx => {
@@ -469,6 +512,34 @@ on('PUT', '/api/shop', async ctx => {
   return OK;
 });
 
+// ---------- the shop's Billit plan ----------
+on('GET', '/api/plan', async ctx => {
+  let s = await owner(ctx);
+  if (await checkPlan(s.id, 5000)) s = await shopById(s.id);
+  const keys = billitKeys(), past = await all("SELECT months, amount, gateway_payment AS ref, paid_at FROM plan_payments WHERE shop_id=? AND gateway_payment<>'' ORDER BY id DESC LIMIT 24", s.id);
+  return { ...planOf(s), shop: s.name, choices: plan.CHOICES.map(n => ({ months: n, amount: n * plan.PRICE })), ready: !!keys, test: !!keys?.id.startsWith('rzp_test_'), past };
+});
+on('POST', '/api/plan/pay', async ctx => {
+  const s = await owner(ctx), keys = billitKeys(), months = Number(ctx.body.months);
+  if (!plan.CHOICES.includes(months)) fail(400, 'Choose how many months to pay for');
+  if (!keys) fail(409, 'Billit is not taking payments yet. Your shop stays open.');
+  await limit('plan:' + s.id, 30, HOUR);
+  const amount = months * plan.PRICE;
+  let orderId;
+  try { orderId = await gateway.createOrder(keys, amount, `plan-${s.id}`, `Billit shop ${s.id}`); }
+  catch (e) {
+    if (!(e instanceof gateway.GatewayError)) throw e;
+    console.error('Plan payment start:', e.message);
+    fail(502, 'The payment service is not answering. Please try again in a few minutes.');
+  }
+  await run('INSERT INTO plan_payments (shop_id,months,amount,gateway_order,created_at) VALUES (?,?,?,?,?)', s.id, months, amount, orderId, Date.now());
+  return { key: keys.id, orderId, amount, months, name: s.owner_name, phone: s.phone };
+});
+on('POST', '/api/plan/check', async ctx => {
+  const s = await owner(ctx), paid = await checkPlan(s.id, 1500);
+  return { paid, ...planOf(paid ? await shopById(s.id) : s) };
+});
+
 // ---------- the shop's Razorpay account ----------
 const gatewayPassword = async (s, b) => {
   await limit('pw:' + s.id, 10, 15 * MIN);
@@ -480,7 +551,7 @@ on('GET', '/api/gateway', async ctx => {
   return { url: `${origin(ctx.req)}/api/hook/${g.hook_id}`, secret: gateway.unlock(g.hook_secret, s.id) };
 });
 on('PUT', '/api/gateway', async ctx => {
-  const s = await owner(ctx), b = ctx.body, id = str(b.keyId, 60, 'Key ID'), secret = str(b.keySecret, 100, 'Key Secret');
+  const s = await openOwner(ctx), b = ctx.body, id = str(b.keyId, 60, 'Key ID'), secret = str(b.keySecret, 100, 'Key Secret');
   if (!/^rzp_(test|live)_\w{6,40}$/.test(id)) fail(400, 'The Key ID should start with rzp_live_ or rzp_test_');
   await gatewayPassword(s, b);
   let locked, hook;
@@ -519,7 +590,7 @@ on('POST', '/api/hook/:id', async ctx => {
 });
 
 on('POST', '/api/items', async ctx => {
-  const s = await owner(ctx);
+  const s = await openOwner(ctx);
   await roomFor(s.id, 1);
   return { id: await addItem(s.id, ctx.body) };
 });
@@ -549,7 +620,7 @@ on('POST', '/api/items/:id/photo', async ctx => {
 }, 700_000);
 // Saves a checked list: all of it, or none if any item has a mistake.
 on('POST', '/api/import', async ctx => {
-  const s = await owner(ctx), list = ctx.body.items;
+  const s = await openOwner(ctx), list = ctx.body.items;
   if (!Array.isArray(list) || !list.length || list.length > 300) fail(400, 'Choose 1 to 300 items');
   await roomFor(s.id, list.length);
   await tx(async () => {
@@ -561,7 +632,7 @@ on('POST', '/api/import', async ctx => {
   return { added: list.length };
 }, 1_500_000);
 on('POST', '/api/import/photo', async ctx => {
-  const s = await owner(ctx), buf = jpeg(ctx.body.data, 3_200_000), today = 'PHOTO' + istDay(Date.now());
+  const s = await openOwner(ctx), buf = jpeg(ctx.body.data, 3_200_000), today = 'PHOTO' + istDay(Date.now());
   if (s.blocked) fail(403, 'Your shop is blocked');
   if (await count(s.id, today) > PHOTOS_PER_SHOP || await count(0, today) > PHOTOS_PER_DAY) fail(429, 'The daily limit for photos is reached. Paste the menu as text, or try again tomorrow.');
   try { return { items: await readMenu(buf.toString('base64')) }; }
@@ -581,7 +652,7 @@ on('GET', '/api/orders', async ctx => {
     recent(`status IN ('collected','not_collected','cancelled','expired','refunded') AND NOT (${UNPAID})`),
     recent(UNPAID),
   ]);
-  return { active: active.map(orderOut), done: done.map(orderOut), unpaid: unpaid.map(orderOut), paused: !!s.paused, blocked: !!s.blocked, gatewayError: !!s.gateway_error, tomorrow: dayStart(istDay(Date.now())) + DAY };
+  return { active: active.map(orderOut), done: done.map(orderOut), unpaid: unpaid.map(orderOut), paused: !!s.paused, blocked: !!s.blocked, gatewayError: !!s.gateway_error, plan: planOf(s), tomorrow: dayStart(istDay(Date.now())) + DAY };
 });
 on('POST', '/api/orders/seen', async ctx => { await run('UPDATE orders SET seen=1 WHERE shop_id=? AND seen=0 AND claimed_at IS NOT NULL', (await owner(ctx)).id); return OK; });
 on('POST', '/api/orders/:pid/status', async ctx => {
@@ -600,12 +671,12 @@ on('POST', '/api/orders/:pid/status', async ctx => {
   return OK;
 });
 on('GET', '/api/reports', async ctx => {
-  const s = await owner(ctx), q = ctx.url.searchParams, day = q.get('day') || istDay(Date.now()), span = Number(q.get('span'));
+  const s = await openOwner(ctx), q = ctx.url.searchParams, day = q.get('day') || istDay(Date.now()), span = Number(q.get('span'));
   if (!/^\d{4}-\d\d-\d\d$/.test(day) || Number.isNaN(dayStart(day))) fail(400, 'Date is not valid');
   return reportFor(s, day, [1, 7, 30].includes(span) ? span : 1);
 });
 on('GET', '/api/qr', async ctx => {
-  const s = await owner(ctx);
+  const s = await openOwner(ctx);
   if (!s.qr_at) await run('UPDATE shops SET qr_at=? WHERE id=?', Date.now(), s.id);
   return svg(ctx, `${origin(ctx.req)}/s/${s.slug}`);
 });
@@ -616,7 +687,7 @@ const shareBriefly = ctx => ctx.res.setHeader('Vercel-CDN-Cache-Control', 'max-a
 on('GET', '/api/s/:slug', async ctx => { 
   const s = await shopBySlug(ctx.params.slug), menu = await menuOf(s.id);
   shareBriefly(ctx);
-  return { shop: publicShop(s), menu };
+  return { shop: publicShop(s, isLocked(s)), menu };
 });
 on('POST', '/api/s/:slug/orders', async ctx => placeOrder(ctx, await shopBySlug(ctx.params.slug)));
 on('POST', '/api/s/:slug/report', async ctx => {
@@ -715,7 +786,7 @@ on('POST', '/api/admin/logout', ctx => endSession(ctx, 'admin'));
 on('GET', '/api/admin', async ctx => {
   await admin(ctx);
   const t0 = dayStart(istDay(Date.now())), sold = `status IN ${SALE}`;
-  const [shops, reports, activity] = await Promise.all([
+  const [shops, reports, activity, income] = await Promise.all([
     all(`SELECT s.*, COALESCE(i.n,0) AS items, COALESCE(o.orders,0) AS orders, COALESCE(o.today,0) AS today, COALESCE(o.sales,0)::bigint AS sales, COALESCE(o.unpaid,0) AS unpaid FROM shops s
       LEFT JOIN (SELECT shop_id, COUNT(*) AS n FROM items WHERE deleted=0 GROUP BY shop_id) i ON i.shop_id=s.id
       LEFT JOIN (SELECT shop_id, COUNT(*) FILTER (WHERE ${sold}) AS orders, COUNT(*) FILTER (WHERE ${sold} AND paid_at>=?) AS today,
@@ -723,20 +794,23 @@ on('GET', '/api/admin', async ctx => {
         FROM orders GROUP BY shop_id) o ON o.shop_id=s.id ORDER BY s.id DESC`, t0, t0, t0),
     all('SELECT r.*, s.name AS shop FROM reports r JOIN shops s ON s.id=r.shop_id ORDER BY resolved, r.id DESC LIMIT 100'),
     all('SELECT l.*, s.name AS shop FROM log l LEFT JOIN shops s ON s.id=l.shop_id ORDER BY l.id DESC LIMIT 100'),
+    get("SELECT COALESCE(SUM(amount),0)::bigint AS month FROM plan_payments WHERE gateway_payment<>'' AND paid_at>=?", dayStart(istDay(Date.now()).slice(0, 8) + '01')),
   ]);
   return {
     shops: shops.map(s => ({
-      id: s.id, name: s.name, slug: s.slug, ownerName: s.owner_name, phone: s.phone, address: s.address, upiId: s.upi_id, auto: s.gateway_key ? (isTest(s) ? 'test' : 'live') : '',
+      id: s.id, name: s.name, slug: s.slug, ownerName: s.owner_name, phone: s.phone, address: s.address, upiId: s.upi_id, until: plan.paidUntil(s), free: !s.paid_until, locked: isLocked(s),
+      auto: s.gateway_key ? (isTest(s) ? 'test' : 'live') : '',
       blocked: !!s.blocked, createdAt: s.created_at, items: s.items, orders: s.orders, today: s.today, sales: s.sales, unpaid: s.unpaid,
       stage: s.orders ? 'Taking orders' : !s.items ? 'No menu yet' : !canPay(s) ? 'No UPI ID' : !s.qr_at ? 'QR not opened' : 'Waiting for first order',
     })),
+    plans: { ready: !!billitKeys(), test: !!billitKeys()?.id.startsWith('rzp_test_'), price: plan.PRICE, month: income.month },
     newToday: shops.filter(s => s.created_at >= t0).length, reports, log: activity,
   };
 });
 on('GET', '/api/admin/export', async ctx => {
   await admin(ctx);
   const out = { exportedAt: new Date().toISOString() };
-  for (const t of ['shops', 'items', 'orders', 'reports', 'log']) out[t] = await all(`SELECT * FROM ${t} ORDER BY id`);
+  for (const t of ['shops', 'items', 'orders', 'reports', 'log', 'plan_payments']) out[t] = await all(`SELECT * FROM ${t} ORDER BY id`);
   for (const s of out.shops) delete s.pass;
   await log('admin', null, 'data_downloaded');
   ctx.res.setHeader('Content-Disposition', `attachment; filename="billit-${istDay(Date.now())}.json"`);
@@ -747,6 +821,12 @@ on('POST', '/api/admin/shops/:id/block', async ctx => {
   const s = await anyShop(ctx), b = ctx.body.blocked ? 1 : 0;
   await run('UPDATE shops SET blocked=? WHERE id=?', b, s.id);
   await log('admin', s.id, b ? 'blocked' : 'unblocked');
+  return OK;
+});
+on('POST', '/api/admin/shops/:id/extend', async ctx => {
+  const s = await anyShop(ctx), n = Number(ctx.body.months);
+  if (!Number.isInteger(n) || n < 1 || n > 24) fail(400, 'Choose 1 to 24 months');
+  await tx(async () => { await extend(s.id, n); await log('admin', s.id, 'plan_extended', `${n} month${n > 1 ? 's' : ''}`); });
   return OK;
 });
 on('POST', '/api/admin/shops/:id/reset-password', async ctx => {
@@ -768,12 +848,14 @@ const TYPES = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
   '.svg': 'image/svg+xml', '.png': 'image/png', '.webmanifest': 'application/manifest+json', '.woff2': 'font/woff2',
 };
+const INFO = ['about', 'pricing', 'contact', 'terms', 'privacy', 'refunds'];
 const PAGES = [
   [/^\/$/, 'owner.html'], [/^\/s\/[\w-]+$/, 'menu.html'], [/^\/o\/[\w-]+$/, 'order.html'],
-  [/^\/bill\/[\w-]+$/, 'bill.html'], [/^\/board\/[\w-]+$/, 'board.html'], [/^\/admin$/, 'admin.html'],
+  [/^\/bill\/[\w-]+$/, 'bill.html'], [/^\/board\/[\w-]+$/, 'board.html'], [/^\/admin$/, 'admin.html'], [/^\/plan$/, 'plan.html'],
+  ...INFO.map(p => [new RegExp(`^/${p}$`), p + '.html']),
 ];
 const RZP = 'https://*.razorpay.com';
-const ORDER_CSP = `default-src 'self'; script-src 'self' ${RZP}; frame-src ${RZP}; connect-src 'self' ${RZP}; img-src 'self' data: blob: ${RZP}; style-src 'self' 'unsafe-inline' ${RZP}; font-src 'self' ${RZP}; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self' ${RZP}`;
+const PAY_CSP = `default-src 'self'; script-src 'self' ${RZP}; frame-src ${RZP}; connect-src 'self' ${RZP}; img-src 'self' data: blob: ${RZP}; style-src 'self' 'unsafe-inline' ${RZP}; font-src 'self' ${RZP}; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self' ${RZP}`;
 async function serveFile(res, name) {
   const folder = name.endsWith('.html') ? 'pages' : 'assets';
   const data = await fs.promises.readFile(path.join(FRONTEND, folder, name)).catch(() => fail(404, 'Not found'));
@@ -809,7 +891,7 @@ export async function handler(req, res) {
     // Other websites must not be able to make changes using a visitor's login.
     const site = req.headers['sec-fetch-site'];
     if (req.method !== 'GET' && req.method !== 'HEAD' && site && site !== 'same-origin' && site !== 'none') fail(403, 'Not allowed');
-    if (!/^\/($|s\/)/.test(p)) res.setHeader('X-Robots-Tag', 'noindex');      // keep orders, bills and admin out of Google
+    if (!/^\/($|s\/)/.test(p) && !INFO.includes(p.slice(1))) res.setHeader('X-Robots-Tag', 'noindex');      // keep orders, bills and admin out of Google
     for (const [method, re, fn, max] of routes) {
       const hit = method === req.method && re.exec(p);
       if (!hit) continue;
@@ -827,8 +909,8 @@ export async function handler(req, res) {
     if (p.startsWith('/api/')) fail(404, 'Not found');
     if (req.method !== 'GET' && req.method !== 'HEAD') fail(405, 'Not allowed');
     const page = PAGES.find(([re]) => re.test(p));
-    if (page?.[1] === 'order.html') {      // the only page that opens Razorpay's payment window
-      res.setHeader('Content-Security-Policy', ORDER_CSP);
+    if (['order.html', 'plan.html'].includes(page?.[1])) {      // the only pages that open Razorpay's payment window
+      res.setHeader('Content-Security-Policy', PAY_CSP);
       res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
       res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');      // Razorpay sees the site's name, never the order's address
     }

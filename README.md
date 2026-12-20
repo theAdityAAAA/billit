@@ -45,6 +45,12 @@ Each shop uses one of these:
 
 Keys that start with `rzp_test_` take no real money. Billit checks every payment with Razorpay itself, so the webhook shown in the Shop tab is optional. It only makes confirmation faster.
 
+## What shops pay for Billit
+
+A shop is free for 3 months from the day it registers, then pays ₹105 a month on its `/plan` page. The money goes to the Billit team's own Razorpay account, set with `BILLIT_RAZORPAY_KEY_ID` and `BILLIT_RAZORPAY_KEY_SECRET`. The price and free months are at the top of `backend/plan.js` (the sign-up page in `owner.js` mentions them too).
+
+When the time is up the shop locks: no new orders, menu changes, QR or reports. Staff can still finish orders they already have, and nothing is deleted. Paying unlocks it at once. The team can also add months from the admin panel. Until the two keys are set, no shop locks.
+
 ## Database
 
 Without any setup, Billit keeps its data in a small Postgres database in `data/pg`. Only one copy of Billit can use it at a time.
@@ -66,6 +72,7 @@ To move data from the old SQLite version into an empty database:
 | `DATABASE_URL` | Required. The Supabase connection string. |
 | `ADMIN_PASSWORD` | Required for admin login. At least 12 characters, and known only to your team. |
 | `SECRETS_KEY` | Required for Razorpay. A random text of at least 32 characters that locks the shops' Razorpay secrets. Keep a copy: if it changes, every shop must connect again. |
+| `BILLIT_RAZORPAY_KEY_ID`, `BILLIT_RAZORPAY_KEY_SECRET` | The Billit team's own Razorpay keys, for shops' monthly payments. |
 | `BASE_URL` | The permanent address, like `https://billit.example`. QR codes contain it, so set it before printing any. |
 | `ANTHROPIC_API_KEY` | Optional. Turns on menu photos. |
 | `DATABASE_CA` | Only for a database that is not Supabase and uses its own certificate. |

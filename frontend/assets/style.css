@@ -159,3 +159,26 @@ tr + tr td { border-top: 1px solid var(--line); }
 .brandbar.tv h1 { font-size: clamp(1.2rem, 3.4vw, 3rem); min-width: 0; overflow-wrap: anywhere; }
 .brandbar.tv span { display: flex; align-items: center; gap: 1vw; flex: none; font-size: clamp(.8rem, 1.4vw, 1.3rem); }
 .brandbar.tv .logo { height: clamp(26px, 4vw, 64px); }
+.plans { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.plans label { display: grid; justify-items: center; gap: 2px; padding: 12px; border: 1.5px solid #c9c3d0; border-radius: 10px; cursor: pointer; }
+.plans input { position: absolute; opacity: 0; width: 1px; height: 1px; min-height: 0; }
+.plans b { font-size: 1.3rem; }
+.plans label:has(:checked) { border-color: var(--brand); background: var(--brand-soft); }
+.plans label:has(:focus-visible) { outline: 3px solid #d6669a; outline-offset: 2px; }
+
+/* about, pricing, terms and similar pages */
+.info { padding-bottom: 30px; line-height: 1.6; }
+.info h1 { font-size: 1.9rem; margin: 10px 0 14px; }
+.info h2 { font-size: 1.15rem; margin: 24px 0 6px; }
+.info p, .info ul { margin: 0 0 10px; }
+.info ul { padding-left: 22px; }
+.info li { margin-bottom: 5px; }
+.info a { overflow-wrap: anywhere; }
+.price { text-align: center; background: #fff; border: 2px solid var(--brand); border-radius: 12px; padding: 18px; margin-bottom: 18px; }
+.price p { margin: 0; }
+.price b { display: block; font-size: 1.9rem; line-height: 1.3; }
+.facts dt { color: var(--soft); font-size: .9rem; }
+.facts dd { margin: 0 0 12px; font-weight: 600; }
+.sitefoot { text-align: center; color: var(--soft); font-size: .92rem; padding: 18px 16px 30px; }
+.sitefoot nav { display: flex; flex-wrap: wrap; justify-content: center; }
+.sitefoot a { padding: 11px 10px; }
