@@ -285,7 +285,8 @@ function drawQr() {
   $('#main').innerHTML = `<div class="stack">
     ${temporary ? '<p class="note warn noprint"><b>Test QR only. Do not print this one.</b> Billit is running on a temporary address, so this QR will stop working. Print it after Billit has its permanent web address.</p>' : ''}
     ${shop.upiId || shop.gateway ? '' : '<p class="note noprint">You have not added a UPI ID, so customers cannot order yet. Add it in the Shop tab.</p>'}
-    <div class="poster"><h2>${esc(shop.name)}</h2><p>Scan to order and pay</p><img src="/api/qr" alt="QR code for your menu"><p>No app needed</p><p class="by">Ordering by <img class="logo" src="/logo.svg" alt="Billit"></p></div>
+    <div class="poster"><div><h2>${esc(shop.name)}</h2><p class="scan">SCAN TO ORDER</p><img class="code" src="/api/qr" alt="QR code for your menu">
+      <p class="how">Open your phone camera and point it here</p><p>Choose your food and pay by UPI. No app needed.</p><p class="by">Ordering by <img class="logo" src="/logo.svg" alt="Billit"></p></div></div>
     <div class="row noprint"><button class="primary grow" data-act="print">Print</button><a class="btn grow" href="${esc(links.shopUrl)}" target="_blank">Open customer page</a></div>
     <div class="card noprint"><h3>Token screen</h3><p class="soft">Open this on a TV or spare phone so customers can see which orders are ready.</p><p class="pre"><a href="${esc(links.boardUrl)}" target="_blank">${esc(links.boardUrl)}</a></p></div></div>`;
 }

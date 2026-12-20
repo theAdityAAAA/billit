@@ -111,9 +111,17 @@ tr + tr td { border-top: 1px solid var(--line); }
 .lines em { display: block; font-style: normal; font-weight: 600; color: var(--brand); overflow-wrap: anywhere; }
 .stats { display: grid; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); }
 .stats b { display: block; font-size: 1.5rem; }
-.poster { text-align: center; background: #fff; padding: 26px; border: 1px solid var(--line); border-radius: 12px; }
-.poster h2 { font-size: 1.9rem; line-height: 1.15; }
-.poster img { width: min(320px, 78vw); }
+/* The QR card. Everything is sized from the card itself, and the QR takes the space that is left, so it always fits one page. */
+.poster { container-type: size; width: min(440px, 100%); aspect-ratio: 210 / 297; margin-inline: auto; background: #fff; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
+.poster > div { --u: min(1cqw, .7cqh); height: 100%; display: flex; flex-direction: column; align-items: center; gap: calc(2.5 * var(--u)); padding: calc(13 * var(--u)) 0 calc(4 * var(--u)); text-align: center; background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='60' height='34'%3E%3Cpath d='M0 0h30v19a15 15 0 0 1-30 0z' fill='%23ffc53d'/%3E%3Cpath d='M30 0h30v19a15 15 0 0 1-30 0z' fill='%23fff'/%3E%3Cpath d='M0 0h60v5H0z' fill='%233a0f22' opacity='.16'/%3E%3C/svg%3E") center 0 / auto calc(9 * var(--u)) repeat-x; print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+.poster h2, .poster p { flex: none; margin: 0; padding-inline: calc(4 * var(--u)); max-width: 100%; }
+.poster h2 { font-size: calc(8 * var(--u)); line-height: 1.1; overflow-wrap: anywhere; text-wrap: balance; }
+.poster p { font-size: calc(3.7 * var(--u)); line-height: 1.25; }
+.poster .scan { align-self: stretch; background: var(--brand); color: #fff; font-size: calc(11 * var(--u)); font-weight: 900; line-height: 1; padding-block: calc(3.2 * var(--u)); white-space: nowrap; }
+.poster .code { flex: 1 1 0; min-height: 0; width: 92%; object-fit: contain; }
+.poster .how { font-size: calc(4.6 * var(--u)); font-weight: 700; }
+.poster .by { display: flex; justify-content: center; align-items: center; gap: calc(2 * var(--u)); }
+.poster .by .logo { width: auto; height: calc(7 * var(--u)); }
 .scroll { overflow-x: auto; }
 
 @media (max-width: 640px) {
@@ -132,10 +140,8 @@ tr + tr td { border-top: 1px solid var(--line); }
 @media print {
   body { background: #fff; }
   .noprint, #toast { display: none !important; }
-  .poster { border: 0; padding-top: 12vh; }
-  .poster h2 { font-size: 34pt; }
-  .poster p { font-size: 18pt; }
-  .poster img { width: 12cm; }
+  .wrap:has(.poster) { max-width: none; padding: 0; }
+  .poster { width: 100%; height: 99vh; aspect-ratio: auto; margin: 0 !important; border: 0; border-radius: 0; break-inside: avoid; }
 }
 .logo { display: block; height: 44px; width: auto; }
 .logo.small { display: inline-block; height: 18px; vertical-align: -2px; margin-left: 4px; }
@@ -153,7 +159,3 @@ tr + tr td { border-top: 1px solid var(--line); }
 .brandbar.tv h1 { font-size: clamp(1.2rem, 3.4vw, 3rem); min-width: 0; overflow-wrap: anywhere; }
 .brandbar.tv span { display: flex; align-items: center; gap: 1vw; flex: none; font-size: clamp(.8rem, 1.4vw, 1.3rem); }
 .brandbar.tv .logo { height: clamp(26px, 4vw, 64px); }
-.poster .by { display: flex; justify-content: center; align-items: center; gap: 10px; margin-top: 16px; }
-.poster .by .logo { width: auto; height: 34px; }
-@media print { .poster .by .logo { height: 1.3cm; } }
-@media print { .wrap { padding-bottom: 0; } .poster { padding-bottom: 0; } .poster img:not(.logo) { width: min(12cm, 70vw); } }
