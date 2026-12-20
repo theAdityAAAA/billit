@@ -46,7 +46,7 @@ svg { display: block; width: 100%; height: auto; }
 .cats .dot svg { width: 50px; }
 .cats button[aria-current=true] { background: none; color: var(--brand); border-color: var(--brand); font-weight: 700; }
 .cats.words button { width: auto; padding: 10px 12px; font-size: 1rem; }
-@media (min-width: 1000px) { .cats { justify-content: center; } }
+@media (min-width: 1000px) { .cats { justify-content: safe center; } }
 @media (max-height: 480px) { .cats .dot { display: none; } .cats button { width: auto; padding: 8px 12px; } }
 
 .field { background: var(--f); padding: 24px 16px 34px; transition: background-color .25s; }
