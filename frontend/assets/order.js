@@ -30,9 +30,47 @@ const HEAD = {
   refunded: ['Refunded', 'The shop has marked this order as refunded.'],
 };
 
-function payBlock({ order: o, upi }) {
+// ---------- automatic payment (Razorpay) ----------
+let loading;
+const loadRazorpay = () => (loading ??= new Promise((ok, no) => {
+  const s = document.createElement('script');
+  s.src = 'https://checkout.razorpay.com/v1/checkout.js';
+  s.onload = ok;
+  s.onerror = () => { loading = null; s.remove(); no(new Error('The payment window could not open. Check your internet and try again.')); };
+  document.head.append(s);
+}));
+// The browser only asks "is it paid yet?". The server gets the real answer from Razorpay.
+async function confirmPaid(tries) {
+  const box = $('#checking');
+  if (box) box.hidden = false;
+  for (let n = 0; n < tries && status === 'new'; n++) {
+    await new Promise(ok => setTimeout(ok, n ? 2500 : 300));
+    if ((await api('POST', `/api/o/${pid}/check`, {}).catch(() => ({}))).status === 'paid') break;
+  }
+  await refresh();
+  if ($('#checking')) $('#checking').hidden = true;
+}
+async function payNow() {
+  const [p] = await Promise.all([api('POST', `/api/o/${pid}/pay`, {}), loadRazorpay()]);
+  new Razorpay({
+    key: p.key, order_id: p.orderId, amount: p.amount, currency: 'INR', name: p.shop, description: `Order ${p.token}`,
+    prefill: { name: p.name }, theme: { color: '#c4155a' }, timeout: p.seconds,
+    config: { display: { blocks: { upi: { name: 'Pay by UPI', instruments: [{ method: 'upi' }] } }, sequence: ['block.upi'], preferences: { show_default_blocks: false } } },
+    handler: () => confirmPaid(12),
+    modal: { ondismiss: () => confirmPaid(2) },      // some people pay in their app and then close this window
+  }).open();
+}
+const autoBlock = (o, auto) => `<div class="card stack center"><h2>Pay ${money(o.total)} by UPI</h2>
+    ${auto.test ? '<p class="note warn"><b>Test mode.</b> This shop is trying out payments. No real money is taken.</p>' : ''}
+    <button class="primary full" data-act="pay">Pay ${money(o.total)}</button>
+    <p class="note" id="checking" role="status" hidden>Checking your payment. Keep this page open.</p>
+    <p class="soft">Use PhonePe, Google Pay, Paytm or any UPI app. The shop gets your order as soon as the payment goes through.</p>
+    <p class="soft">Pay within <b id="left"></b></p></div>`;
+
+function payBlock({ order: o, upi, auto }) {
   if (o.claimed) return `<div class="card stack center"><h2>Waiting for the shop to confirm</h2><p>The shop is checking your payment. Keep this page open.</p>
     <p class="soft">Taking long? Show your payment and this number at the counter.</p></div>`;
+  if (auto?.open) { loadRazorpay().catch(() => {}); return autoBlock(o, auto); }
   if (!upi) return '<div class="card">The shop cannot take UPI right now. Please order at the counter.</div>';
   return `<div class="card stack center"><h2>Pay ${money(o.total)} by UPI</h2>
     ${phone ? `<p>Tap your app</p><div class="apps">${APPS.map(a => `<a class="btn" data-app="${a[0]}" href="${esc(appLink(upi.link, a))}">${a[0]}</a>`).join('')}<a class="btn" data-app="your UPI app" href="${esc(upi.link)}">Other UPI app</a></div>
@@ -60,7 +98,7 @@ function render(d) {
     ${title ? `<div class="note ${o.status === 'ready' ? 'ok' : ''}" role="status"><h2>${title}</h2><p>${text}</p></div>` : ''}
     ${o.status === 'new' ? payBlock(d) : ''}
     ${o.status === 'expired' ? `<div class="card stack"><h2>This order expired</h2><p>It was not paid in time.</p>
-      <button class="full" data-act="claim">I already paid</button><a class="btn full" href="/s/${esc(shop.slug)}">Order again</a></div>` : ''}
+      <button class="full" data-act="${d.auto ? 'check' : 'claim'}">I already paid</button><a class="btn full" href="/s/${esc(shop.slug)}">Order again</a></div>` : ''}
     <div class="card"><table>${o.lines.map(l => `<tr><td style="width:58px">${draw(l.name, l.category)}</td><td>${lineText(l)}${l.note ? `<br><span class="soft pre">“${esc(l.note)}”</span>` : ''}</td><td class="r num">${money(l.price * l.qty)}</td></tr>`).join('')}
       <tr><td colspan="2"><b>Total</b></td><td class="r num"><b>${money(o.total)}</b></td></tr></table></div>
     <div class="row">
@@ -82,7 +120,7 @@ async function refresh() {
     const d = await api('GET', `/api/o/${pid}`);
     if (d.msLeft !== null) deadline = Date.now() + d.msLeft;
     // Redraw only when something changed, so typing is never interrupted.
-    const key = d.order.status + d.order.claimed;
+    const key = d.order.status + d.order.claimed + !!d.auto;
     if (key !== shown) {
       render(d);
       checkHash();
@@ -135,7 +173,12 @@ document.addEventListener('click', async e => {
   }
   if (act === 'cancel' && !confirm('Cancel this order? Do not cancel if you have already paid.')) return;
   b.disabled = true;
-  try { await api('POST', `/api/o/${pid}/${act}`, act === 'claim' ? { utr: $('#utr')?.value || '' } : {}); await refresh(); }
+  if (act === 'pay') {
+    try { await payNow(); } catch (e2) { toast(e2.message); }
+    b.disabled = false;
+    return;
+  }
+  try { await api('POST', `/api/o/${pid}/${act}`, act === 'claim' ? { utr: $('#utr')?.value || '' } : {}); await refresh(); if (act === 'check' && status === 'expired') toast('No payment found for this order yet. If money left your account, show it at the counter.'); }
   catch (e2) { toast(e2.message); }
   b.disabled = false;
 });

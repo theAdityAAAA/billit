@@ -82,6 +82,8 @@ function drawAlert() {
   document.title = n ? `(${n}) new order · Billit` : `${shop.name} · Billit`;
   const html = (shop.blocked ? '<p class="note warn">Your shop is blocked and cannot take orders. Please contact the Billit team.</p>' : '')
     + (n ? `<button class="primary full" data-act="seen">${n} new order${n > 1 ? 's' : ''}. Tap to stop the sound</button>` : '')
+    + (shop.gateway && orders?.gatewayError ? '<p class="note warn"><b>Customers cannot pay right now.</b> Razorpay is refusing your keys. Open the Shop tab and connect it again.</p>' : '')
+    + (shop.gateway?.test ? '<p class="note warn"><b>Razorpay is in test mode.</b> Orders marked paid are only tests, and no real money arrives. Do not give out food for them.</p>' : '')
     + (soundOn() ? '' : '<p class="note">Tap anywhere on this page to turn on the new-order sound.</p>');
   if (box.dataset.html !== html) { box.innerHTML = html; box.dataset.html = html; }
 }
@@ -104,8 +106,8 @@ function orderCard(o) {
     ${o.pickupAt ? `<p><span class="tag warn">Pickup ${when(o.pickupAt)}</span></p>` : ''}
     <ul class="lines">${o.lines.map(l => `<li>${lineText(l)}${l.note ? `<em>“${esc(l.note)}”</em>` : ''}</li>`).join('')}</ul>
     <p class="row"><b class="num">${money(o.total)}</b> <span class="tag">${o.payMethod === 'upi' ? 'UPI' : 'Cash'}</span>
-      ${done ? `<span class="tag ${done[1]}">${done[0]}</span>` : ''}${o.status === 'new' && o.claimed ? '<span class="tag warn">Customer says paid</span>' : ''}</p>
-    ${o.status === 'new' && o.claimed ? `<p class="soft">Check your own UPI app for ${money(o.total)}${o.utr ? `, reference ending ${esc(o.utr)}` : ''}. Do not rely on a screenshot.</p>` : ''}
+      ${done ? `<span class="tag ${done[1]}">${done[0]}</span>` : ''}${o.verified && o.status !== 'refunded' ? '<span class="tag ok">Payment confirmed</span>' : ''}${o.status === 'new' && o.claimed && !o.verified ? '<span class="tag warn">Customer says paid</span>' : ''}</p>
+    ${o.status === 'new' && o.claimed && !o.verified ? `<p class="soft">Check your own UPI app for ${money(o.total)}${o.utr ? `, reference ending ${esc(o.utr)}` : ''}. Do not rely on a screenshot.</p>` : ''}
     <div class="row" style="margin-top:10px">${(ACTIONS[unpaid ? 'unpaid' : o.status] || []).map(([to, label, cls]) => `<button class="${cls} grow" data-pid="${o.pid}" data-from="${o.status}" data-to="${to}">${label}</button>`).join('')}</div>
     ${canRefund ? `<div class="row"><a class="btn plain" href="/bill/${o.pid}" target="_blank">Bill</a><button class="plain danger" data-pid="${o.pid}" data-from="${o.status}" data-to="refunded">Refunded</button></div>` : ''}
   </article>`;
@@ -126,7 +128,7 @@ function drawOrders() {
       <div class="row"><a class="btn" href="/s/${esc(shop.slug)}?staff=1">Add counter order</a><button data-act="pause">${orders.paused ? 'Resume orders' : 'Pause orders'}</button></div></div>
     ${orders.paused ? '<p class="note warn">Orders are paused. Customers can see the menu but cannot order.</p>' : ''}
     ${view === 'now' ? `<div class="queue">${col('Check payment', 'new')}${col('To prepare', 'paid')}${col('Preparing', 'preparing')}${col('Ready', 'ready')}</div>`
-      : `${view === 'unpaid' ? '<p class="note">These customers did not finish paying, so nothing needs to be made. If someone paid but their order is missing, find it here by number or name and check your UPI app first.</p>' : ''}<div class="queue">${({ later, done: orders.done, unpaid: orders.unpaid })[view].map(orderCard).join('') || '<p class="soft">Nothing here yet.</p>'}</div>`}</div>`;
+      : `${view === 'unpaid' ? `<p class="note">These customers did not finish paying, so nothing needs to be made. ${shop.gateway ? 'Billit keeps checking them with Razorpay and moves an order to the queue if its payment arrives.' : 'If someone paid but their order is missing, find it here by number or name and check your UPI app first.'}</p>` : ''}<div class="queue">${({ later, done: orders.done, unpaid: orders.unpaid })[view].map(orderCard).join('') || '<p class="soft">Nothing here yet.</p>'}</div>`}</div>`;
 }
 
 const LABEL = { new: 'payment not checked', paid: 'paid', preparing: 'preparing', ready: 'ready', collected: 'collected', not_collected: 'not collected', cancelled: 'cancelled', refunded: 'refunded' };
@@ -282,7 +284,7 @@ function drawQr() {
   const temporary = /^(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)|trycloudflare\.com$|ngrok/.test(host);
   $('#main').innerHTML = `<div class="stack">
     ${temporary ? '<p class="note warn noprint"><b>Test QR only. Do not print this one.</b> Billit is running on a temporary address, so this QR will stop working. Print it after Billit has its permanent web address.</p>' : ''}
-    ${shop.upiId ? '' : '<p class="note noprint">You have not added a UPI ID, so customers cannot order yet. Add it in the Shop tab.</p>'}
+    ${shop.upiId || shop.gateway ? '' : '<p class="note noprint">You have not added a UPI ID, so customers cannot order yet. Add it in the Shop tab.</p>'}
     <div class="poster"><h2>${esc(shop.name)}</h2><p>Scan to order and pay</p><img src="/api/qr" alt="QR code for your menu"><p>No app needed</p><p class="by">Ordering by <img class="logo" src="/logo.svg" alt="Billit"></p></div>
     <div class="row noprint"><button class="primary grow" data-act="print">Print</button><a class="btn grow" href="${esc(links.shopUrl)}" target="_blank">Open customer page</a></div>
     <div class="card noprint"><h3>Token screen</h3><p class="soft">Open this on a TV or spare phone so customers can see which orders are ready.</p><p class="pre"><a href="${esc(links.boardUrl)}" target="_blank">${esc(links.boardUrl)}</a></p></div></div>`;
@@ -314,24 +316,52 @@ async function drawReports() {
 }
 
 // ---------- shop settings ----------
+const gatewayCard = s => `<form id="gateway" class="card stack"><h2>Automatic payment check</h2>${s.gateway
+  ? `<p><span class="tag ${s.gateway.error ? 'bad' : s.gateway.test ? 'warn' : 'ok'}">${s.gateway.error ? 'Keys refused' : s.gateway.test ? 'Connected, test mode' : 'Connected'}</span></p>
+    <p>Razorpay confirms each payment, and paid orders go straight to your queue. The money goes to your own Razorpay account. To return money, refund it in your Razorpay dashboard.</p>
+    <p class="soft pre">Key ID: ${esc(s.gateway.key)}</p>
+    <details id="hook"><summary>Make it faster with a webhook (optional)</summary><p class="soft">In Razorpay, open Account &amp; Settings, Webhooks, Add New Webhook. Paste these two, then tick <b>payment.captured</b> and <b>order.paid</b>.</p>
+      <p class="pre">URL: <b id="hookurl">…</b></p><p class="pre">Secret: <b id="hooksecret">…</b></p></details>
+    <label>Your Billit password<input name="password" type="password" required autocomplete="current-password"></label>
+    <p class="error" role="alert" hidden></p><button class="primary">Disconnect Razorpay</button>`
+  : `<p>Connect your own Razorpay account and you never have to check a payment by hand. Orders reach your queue only after Razorpay confirms the money.</p>
+    <p class="soft">Razorpay charges a fee on each payment. In Razorpay, open Account &amp; Settings, API Keys, Generate Key, then paste both here.</p>
+    <label>Key ID<input name="keyId" required maxlength="60" autocapitalize="none" autocomplete="off" spellcheck="false" placeholder="rzp_live_..."></label>
+    <label>Key Secret<input name="keySecret" type="password" required maxlength="100" autocomplete="off"></label>
+    <label>Your Billit password<input name="password" type="password" required autocomplete="current-password"></label>
+    <p class="error" role="alert" hidden></p><button class="primary">Connect Razorpay</button>`}</form>`;
 function drawShop() {
   const s = shop;
   $('#main').innerHTML = `<div class="stack"><h1>Shop details</h1><form id="details" class="card stack">
       <label>Shop name<input name="name" required maxlength="60" value="${esc(s.name)}"></label>
       <label>Address<input name="address" maxlength="200" value="${esc(s.address)}"></label>
       <div class="row"><label class="grow">Opens<input type="time" name="opens" required value="${s.opens}"></label><label class="grow">Closes<input type="time" name="closes" required value="${s.closes}"></label></div>
-      <label>UPI ID <small>(customers pay this directly)</small><input name="upiId" maxlength="100" autocapitalize="none" value="${esc(s.upiId)}"></label>
+      <label>UPI ID <small>${s.gateway ? '(not used while Razorpay is connected)' : '(customers pay this directly)'}</small><input name="upiId" maxlength="100" autocapitalize="none" value="${esc(s.upiId)}"></label>
       <label>Name on the UPI account <small>(customers check this before paying)</small><input name="upiName" maxlength="60" value="${esc(s.upiName)}"></label>
       <label id="confirm" hidden>Your password <small>(needed to change the UPI ID)</small><input name="password" type="password" autocomplete="current-password"></label>
       <label>GSTIN <small>(optional, printed on bills)</small><input name="gstin" maxlength="20" value="${esc(s.gstin)}"></label>
       <label>FSSAI licence number <small>(optional, printed on bills)</small><input name="fssai" maxlength="20" value="${esc(s.fssai)}"></label>
       <p class="error" role="alert" hidden></p><button class="primary">Save</button></form>
+    ${gatewayCard(s)}
     <form id="pw" class="card stack"><h2>Change password</h2><label>Current password<input type="password" name="current" required autocomplete="current-password"></label>
       <label>New password<input type="password" name="next" required minlength="8" autocomplete="new-password"></label><p class="error" role="alert" hidden></p><button class="primary">Change password</button></form>
     <button data-act="logout">Log out</button></div>`;
   const f = $('#details');
   f.upiId.oninput = () => { $('#confirm').hidden = f.upiId.value.trim() === s.upiId; };
   submit(f, async () => { await api('PUT', '/api/shop', Object.fromEntries(new FormData(f))); await reload(); if (tab === 'shop') drawShop(); toast('Saved'); });
+  submit($('#gateway'), async g => {
+    const on = !!shop.gateway;
+    if (on && !confirm('Disconnect Razorpay? Customers will pay your UPI ID directly, and you will check each payment yourself.')) return;
+    await api(on ? 'DELETE' : 'PUT', '/api/gateway', Object.fromEntries(new FormData(g)));
+    await reload(); await refresh();
+    if (tab === 'shop') drawShop();
+    drawAlert();
+    toast(on ? 'Razorpay disconnected' : 'Razorpay connected');
+  });
+  if ($('#hook')) $('#hook').ontoggle = async e => {
+    if (!e.target.open) return;
+    try { const h = await api('GET', '/api/gateway'); if ($('#hookurl')) { $('#hookurl').textContent = h.url; $('#hooksecret').textContent = h.secret; } } catch (e2) { toast(e2.message); }
+  };
   submit($('#pw'), async p => { await api('POST', '/api/password', Object.fromEntries(new FormData(p))); p.reset(); toast('Password changed'); });
 }
 
@@ -345,7 +375,7 @@ document.addEventListener('click', async e => {
     else if (d.view) { view = d.view; drawOrders(); }
     else if (d.span) { report.span = Number(d.span); drawReports(); }
     else if (d.to) {
-      if (d.to === 'refunded' && !confirm('Have you returned the money? Billit does not send it for you.')) return;
+      if (d.to === 'refunded' && !confirm(`Have you returned the money${shop.gateway ? ' in your Razorpay dashboard' : ''}? Billit does not send it for you.`)) return;
       b.disabled = true;
       await move(d.pid, d.from, d.to);
       b.disabled = false;

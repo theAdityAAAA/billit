@@ -47,6 +47,13 @@ CREATE TABLE IF NOT EXISTS log (
   action TEXT NOT NULL, detail TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS photos (id TEXT PRIMARY KEY, data BYTEA NOT NULL)`;
+// Added later, so databases made before it get it too.
+const PAYMENTS = `
+CREATE TABLE IF NOT EXISTS gateways (shop_id INTEGER PRIMARY KEY REFERENCES shops(id), secret TEXT NOT NULL, hook_id TEXT UNIQUE NOT NULL, hook_secret TEXT NOT NULL);
+ALTER TABLE gateways ENABLE ROW LEVEL SECURITY;
+ALTER TABLE shops ADD COLUMN IF NOT EXISTS gateway_key TEXT NOT NULL DEFAULT '', ADD COLUMN IF NOT EXISTS gateway_error INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS gateway_order TEXT NOT NULL DEFAULT '', ADD COLUMN IF NOT EXISTS gateway_payment TEXT NOT NULL DEFAULT '', ADD COLUMN IF NOT EXISTS gateway_checked BIGINT NOT NULL DEFAULT 0;
+CREATE INDEX IF NOT EXISTS orders_gateway ON orders(gateway_order) WHERE gateway_order<>''`;
 const TABLES = ['shops', 'items', 'orders', 'counters', 'sessions', 'limits', 'reports', 'log', 'photos'];
 
 async function connect() {
@@ -89,13 +96,19 @@ async function connect() {
 
 async function open() {
   const conn = await connect();
-  const { rows } = await conn.query(`SELECT to_regclass('photos') AS ok`);
+  const { rows } = await conn.query(`SELECT to_regclass('photos') AS ok, to_regclass('gateways') AS payments`);
   if (!rows[0].ok) {
     await conn.tx(async c => {
       await c.query('SELECT pg_advisory_xact_lock(7240115)');      // two servers starting at once must not both create tables
       for (const sql of SCHEMA.split(';')) await c.query(sql);
       // Supabase offers every table on a public web API. With this on and no rules added, that API returns nothing.
       for (const t of TABLES) await c.query(`ALTER TABLE ${t} ENABLE ROW LEVEL SECURITY`);
+    });
+  }
+  if (!rows[0].payments) {
+    await conn.tx(async c => {
+      await c.query('SELECT pg_advisory_xact_lock(7240115)');
+      for (const sql of PAYMENTS.split(';')) await c.query(sql);
     });
   }
   return conn;

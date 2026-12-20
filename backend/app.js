@@ -5,6 +5,7 @@ import { promisify } from 'node:util';
 import QRCode from 'qrcode';
 import { get, all, run, tx, log, isDuplicate, DATA_DIR } from './db.js';
 import { readMenu, ReaderError } from './menu-reader.js';
+import * as gateway from './gateway.js';
 
 const FRONTEND = path.join(import.meta.dirname, '..', 'frontend');
 const MIN = 60_000, HOUR = 60 * MIN, DAY = 24 * HOUR;
@@ -144,14 +145,17 @@ function adminPassword() {
 }
 
 // ---------- what each side is allowed to see ----------
+const isTest = s => s.gateway_key.startsWith('rzp_test_');
+const canPay = s => !!(s.gateway_key || s.upi_id);
 const ownerShop = s => ({
   name: s.name, ownerName: s.owner_name, phone: s.phone, slug: s.slug, address: s.address, upiId: s.upi_id, upiName: s.upi_name,
   gstin: s.gstin, fssai: s.fssai, opens: s.opens, closes: s.closes, paused: !!s.paused, blocked: !!s.blocked,
+  gateway: s.gateway_key ? { key: s.gateway_key, test: isTest(s), error: !!s.gateway_error } : null,
 });
 const isOpen = s => { const t = istTime(Date.now()); return t >= s.opens && t < s.closes; };
 const publicShop = s => ({
   name: s.name, slug: s.slug, address: s.address, phone: s.phone, opens: s.opens, closes: s.closes,
-  open: isOpen(s), paused: !!s.paused || !!s.blocked, upi: !!s.upi_id,
+  open: isOpen(s), paused: !!s.paused || !!s.blocked, upi: canPay(s),
 });
 const itemOut = i => ({
   id: i.id, category: i.category, name: i.name, description: i.description, diet: i.diet, variants: JSON.parse(i.variants),
@@ -159,7 +163,7 @@ const itemOut = i => ({
 });
 const orderOut = o => ({
   pid: o.pid, token: o.token, name: o.name, phone: o.phone, lines: JSON.parse(o.lines), total: o.total, payMethod: o.pay_method,
-  status: o.status, pickupAt: o.pickup_at, utr: o.utr, claimed: !!o.claimed_at, paidAt: o.paid_at, seen: !!o.seen,
+  status: o.status, pickupAt: o.pickup_at, utr: o.utr, claimed: !!o.claimed_at, paidAt: o.paid_at, seen: !!o.seen, verified: !!o.gateway_payment,
   createdAt: o.created_at, updatedAt: o.updated_at,
 });
 const menuOf = async shopId => (await all('SELECT * FROM items WHERE shop_id=? AND deleted=0 ORDER BY id', shopId)).map(itemOut);
@@ -175,6 +179,54 @@ async function orderByPid(pid) {
   if (o.status !== 'new' || o.claimed_at || o.created_at >= Date.now() - PAY_WITHIN) return o;
   await expire(o.shop_id);
   return find();
+}
+
+// ---------- automatic payments ----------
+async function keysOf(s) {
+  const g = await get('SELECT secret FROM gateways WHERE shop_id=?', s.id);
+  return g && { id: s.gateway_key, secret: gateway.unlock(g.secret, s.id) };
+}
+// Remembers when Razorpay refuses a shop's keys, so the owner is told.
+async function withKeys(s, fn) {
+  const keys = await keysOf(s);
+  if (!keys) throw new gateway.GatewayError(503, 'The saved keys are missing');
+  try {
+    const out = await fn(keys);
+    if (s.gateway_error) await run('UPDATE shops SET gateway_error=0 WHERE id=? AND gateway_key=?', s.id, s.gateway_key);
+    return out;
+  } catch (e) {
+    if (e.status === 401 && !s.gateway_error) await run('UPDATE shops SET gateway_error=1 WHERE id=? AND gateway_key=?', s.id, s.gateway_key);
+    throw e;
+  }
+}
+const UNSETTLED = ['new', 'expired', 'cancelled'];
+const awaiting = (o, s) => !!(s.gateway_key && o.gateway_order && !o.gateway_payment && UNSETTLED.includes(o.status));
+// Asks Razorpay whether an order is paid. This is the only way an order is marked paid automatically:
+// nothing the customer's browser or a webhook says is trusted by itself.
+async function settle(o, s) {
+  const payment = await withKeys(s, keys => gateway.findPayment(keys, o.gateway_order, o.total));
+  if (!payment) return false;
+  const now = Date.now();
+  // Also when the order had expired or was cancelled: the money has arrived, so the shop must see it. Only once, so staff can still undo.
+  return !!await get(`UPDATE orders SET status='paid', paid_at=?, claimed_at=COALESCE(claimed_at, ?), seen=0, gateway_payment=?, updated_at=?
+    WHERE id=? AND gateway_payment='' AND status IN ('new','expired','cancelled') RETURNING id`, now, now, payment, now, o.id);
+}
+// Pages ask often, so each order is looked up at Razorpay at most once in every `gap`.
+async function check(o, s, gap) {
+  if (!awaiting(o, s)) return false;
+  const now = Date.now();
+  if (!await get('UPDATE orders SET gateway_checked=? WHERE id=? AND gateway_checked<? RETURNING id', now, o.id, now - gap)) return false;
+  try { return await settle(o, s); }
+  catch (e) { if (!(e instanceof gateway.GatewayError)) throw e; console.error(`Payment check for shop ${s.id}:`, e.message); return false; }
+}
+const gapFor = o => Math.max(8000, Math.round((Date.now() - o.created_at) / 10));      // less and less often as an order gets older
+// Finds payments even if the customer closed the page and the webhook never came.
+async function checkPending(s) {
+  if (!s.gateway_key) return;
+  const now = Date.now();
+  const rows = await all(`SELECT * FROM orders WHERE shop_id=? AND gateway_order<>'' AND gateway_payment='' AND status IN ('new','expired','cancelled')
+    AND created_at>? ORDER BY gateway_checked LIMIT 20`, s.id, now - 6 * HOUR);
+  await Promise.all(rows.filter(o => o.gateway_checked < now - gapFor(o)).slice(0, 4).map(o => check(o, s, gapFor(o))));
 }
 
 // Which status changes staff can make. The backward ones are for Undo.
@@ -237,7 +289,7 @@ async function placeOrder(ctx, shop) {
   const name = str(b.name, 40, 'Name');
   // Customers pay by UPI before the shop sees the order. Only staff can enter cash sales.
   const payMethod = staff && b.payMethod === 'cash' ? 'cash' : 'upi';
-  if (!staff && !shop.upi_id) fail(409, 'This shop is not taking online orders yet. Please order at the counter.');
+  if (!staff && !canPay(shop)) fail(409, 'This shop is not taking online orders yet. Please order at the counter.');
   if (!Array.isArray(b.items) || !b.items.length || b.items.length > 40) fail(400, 'Your cart is empty');
 
   // Prices always come from our menu, never from the customer's browser.
@@ -417,6 +469,55 @@ on('PUT', '/api/shop', async ctx => {
   return OK;
 });
 
+// ---------- the shop's Razorpay account ----------
+const gatewayPassword = async (s, b) => {
+  await limit('pw:' + s.id, 10, 15 * MIN);
+  if (!await checkPass(b.password, s.pass)) fail(403, 'Your Billit password is wrong');
+};
+on('GET', '/api/gateway', async ctx => {
+  const s = await owner(ctx), g = await get('SELECT * FROM gateways WHERE shop_id=?', s.id);
+  if (!g || !s.gateway_key) fail(404, 'Razorpay is not connected');
+  return { url: `${origin(ctx.req)}/api/hook/${g.hook_id}`, secret: gateway.unlock(g.hook_secret, s.id) };
+});
+on('PUT', '/api/gateway', async ctx => {
+  const s = await owner(ctx), b = ctx.body, id = str(b.keyId, 60, 'Key ID'), secret = str(b.keySecret, 100, 'Key Secret');
+  if (!/^rzp_(test|live)_\w{6,40}$/.test(id)) fail(400, 'The Key ID should start with rzp_live_ or rzp_test_');
+  await gatewayPassword(s, b);
+  let locked, hook;
+  try { locked = gateway.lock(secret, s.id); hook = gateway.lock(rand(24), s.id); }
+  catch (e) { console.error(e.message); fail(503, 'Automatic payments are not switched on for Billit yet. Please contact the Billit team.'); }
+  try { await gateway.testKeys({ id, secret }); }
+  catch (e) { fail(400, e.status === 401 ? 'Razorpay did not accept these keys. Copy both again, or create a new pair.' : 'Could not check the keys with Razorpay. Please try again in a minute.'); }
+  await tx(async () => {
+    await run('INSERT INTO gateways VALUES (?,?,?,?) ON CONFLICT (shop_id) DO UPDATE SET secret=excluded.secret', s.id, locked, rand(18), hook);
+    await run('UPDATE shops SET gateway_key=?, gateway_error=0 WHERE id=?', id, s.id);
+    // Payments started with other keys can't be finished with these.
+    if (id !== s.gateway_key) await run("UPDATE orders SET gateway_order='' WHERE shop_id=? AND status='new' AND gateway_payment=''", s.id);
+  });
+  await log('owner', s.id, 'gateway_connected', id);
+  return OK;
+});
+on('DELETE', '/api/gateway', async ctx => {
+  const s = await owner(ctx);
+  await gatewayPassword(s, ctx.body);
+  await tx(async () => {
+    await run("UPDATE shops SET gateway_key='', gateway_error=0 WHERE id=?", s.id);
+    await run('DELETE FROM gateways WHERE shop_id=?', s.id);
+  });
+  await log('owner', s.id, 'gateway_removed', s.gateway_key);
+  return OK;
+});
+// Razorpay calls this the moment a payment goes through. If anything fails here, it calls again later.
+on('POST', '/api/hook/:id', async ctx => {
+  const g = (await get('SELECT * FROM gateways WHERE hook_id=?', ctx.params.id)) || fail(404, 'Not found');
+  if (!gateway.signedBy(gateway.unlock(g.hook_secret, g.shop_id), ctx.raw, ctx.req.headers['x-razorpay-signature'])) fail(400, 'Wrong signature');
+  const { payment, order } = ctx.body.payload || {}, id = payment?.entity?.order_id || order?.entity?.id;
+  const o = typeof id === 'string' && id && await get('SELECT * FROM orders WHERE shop_id=? AND gateway_order=?', g.shop_id, id);
+  const s = o && await shopById(g.shop_id);
+  if (o && awaiting(o, s)) await settle(o, s);
+  return OK;
+});
+
 on('POST', '/api/items', async ctx => {
   const s = await owner(ctx);
   await roomFor(s.id, 1);
@@ -470,6 +571,7 @@ on('POST', '/api/import/photo', async ctx => {
 on('GET', '/api/orders', async ctx => {
   const s = await owner(ctx), since = Date.now() - 2 * DAY;
   await expire(s.id);
+  await checkPending(s);
   // An order reaches the shop only once the customer has paid. Unpaid ones are kept apart, with no alert,
   // so staff can still find the order of someone who paid and closed the page.
   const UNPAID = `status IN ('new','expired','cancelled') AND claimed_at IS NULL`;
@@ -479,7 +581,7 @@ on('GET', '/api/orders', async ctx => {
     recent(`status IN ('collected','not_collected','cancelled','expired','refunded') AND NOT (${UNPAID})`),
     recent(UNPAID),
   ]);
-  return { active: active.map(orderOut), done: done.map(orderOut), unpaid: unpaid.map(orderOut), paused: !!s.paused, blocked: !!s.blocked, tomorrow: dayStart(istDay(Date.now())) + DAY };
+  return { active: active.map(orderOut), done: done.map(orderOut), unpaid: unpaid.map(orderOut), paused: !!s.paused, blocked: !!s.blocked, gatewayError: !!s.gateway_error, tomorrow: dayStart(istDay(Date.now())) + DAY };
 });
 on('POST', '/api/orders/seen', async ctx => { await run('UPDATE orders SET seen=1 WHERE shop_id=? AND seen=0 AND claimed_at IS NOT NULL', (await owner(ctx)).id); return OK; });
 on('POST', '/api/orders/:pid/status', async ctx => {
@@ -526,22 +628,52 @@ on('POST', '/api/s/:slug/report', async ctx => {
 const upiLink = (s, o) => 'upi://pay?' + Object.entries({ pa: s.upi_id, pn: s.upi_name || s.name, am: (o.total / 100).toFixed(2), cu: 'INR', tn: `Order ${o.token}` })
   .map(([k, v]) => `${k}=${encodeURIComponent(v).replace('%40', '@')}`).join('&');
 on('GET', '/api/o/:pid', async ctx => {
-  const o = await orderByPid(ctx.params.pid), s = await shopById(o.shop_id);
+  let o = await orderByPid(ctx.params.pid);
+  const s = await shopById(o.shop_id);
+  if (await check(o, s, gapFor(o))) o = await orderByPid(o.pid);
   const { phone, seen, ...order } = orderOut(o);
-  const payable = o.status === 'new' && o.pay_method === 'upi' && s.upi_id && !s.blocked;
+  const payable = o.status === 'new' && o.pay_method === 'upi' && !s.blocked;
   return {
     order, shop: { ...publicShop(s), gstin: s.gstin, fssai: s.fssai },
     msLeft: o.status !== 'new' || o.claimed_at ? null : Math.max(0, o.created_at + PAY_WITHIN - Date.now()),
-    upi: payable ? { id: s.upi_id, name: s.upi_name || s.name, link: upiLink(s, o) } : null,
+    auto: !!s.gateway_key && { test: isTest(s), open: payable && !o.claimed_at },
+    upi: payable && s.upi_id && !s.gateway_key ? { id: s.upi_id, name: s.upi_name || s.name, link: upiLink(s, o) } : null,
   };
 });
 on('GET', '/api/o/:pid/upi', async ctx => {
   const o = await orderByPid(ctx.params.pid), s = await shopById(o.shop_id);
-  return s.upi_id && !s.blocked ? svg(ctx, upiLink(s, o)) : fail(404, 'Not available');
+  return s.upi_id && !s.blocked && !s.gateway_key ? svg(ctx, upiLink(s, o)) : fail(404, 'Not available');
+});
+// Starts an automatic payment.
+on('POST', '/api/o/:pid/pay', async ctx => {
+  const o = await orderByPid(ctx.params.pid), s = await shopById(o.shop_id);
+  if (!s.gateway_key) fail(409, 'Please reload this page and try again.');
+  if (s.blocked) fail(403, 'This shop is not taking orders');
+  if (o.status !== 'new' || o.claimed_at) fail(409, 'This order can no longer be paid. Please reload this page.');
+  await limit(`pay:${s.id}:${clientIp(ctx.req)}`, 100, 10 * MIN, 'Too many payments from this network. Please order at the counter.');
+  let id = o.gateway_order;
+  if (!id) {
+    try { id = await withKeys(s, keys => gateway.createOrder(keys, o.total, o.pid, o.token)); }
+    catch (e) {
+      if (!(e instanceof gateway.GatewayError)) throw e;
+      console.error(`Payment start for shop ${s.id}:`, e.message);
+      fail(502, e.status === 0 ? 'The payment service is not answering. Please try again in a moment.' : 'Online payment is not working for this shop right now. Please order at the counter.');
+    }
+    // Two taps at once: both use the first one saved.
+    const saved = await get("UPDATE orders SET gateway_order=? WHERE id=? AND gateway_order='' RETURNING id", id, o.id);
+    if (!saved) id = (await get('SELECT gateway_order FROM orders WHERE id=?', o.id)).gateway_order;
+  }
+  return { key: s.gateway_key, orderId: id, amount: o.total, shop: s.name, name: o.name, token: o.token, seconds: Math.max(60, Math.floor((o.created_at + PAY_WITHIN - Date.now()) / 1000)) };
+});
+on('POST', '/api/o/:pid/check', async ctx => {
+  const o = await orderByPid(ctx.params.pid);
+  await check(o, await shopById(o.shop_id), 1500);
+  return { status: (await get('SELECT status FROM orders WHERE id=?', o.id)).status };
 });
 on('POST', '/api/o/:pid/claim', async ctx => {
   const now = Date.now(), utr = str(ctx.body.utr, 30, 'Reference', false);
   const { shop_id } = await orderByPid(ctx.params.pid);
+  if ((await shopById(shop_id)).gateway_key) fail(409, 'Payments at this shop are confirmed automatically. Please reload this page.');
   await limit(`claim:${shop_id}:${clientIp(ctx.req)}`, 30, 10 * MIN, 'Too many payments from this network. Please show your payment at the counter.');
   // Only the first "I have paid" rings at the shop. Tapping again can't ring it once staff have seen it.
   const done = await get(`UPDATE orders SET status='new', seen=CASE WHEN claimed_at IS NULL THEN 0 ELSE seen END, claimed_at=COALESCE(claimed_at, ?), utr=?, updated_at=? WHERE pid=? AND status IN ('new','expired') AND created_at>? RETURNING id`,
@@ -594,9 +726,9 @@ on('GET', '/api/admin', async ctx => {
   ]);
   return {
     shops: shops.map(s => ({
-      id: s.id, name: s.name, slug: s.slug, ownerName: s.owner_name, phone: s.phone, address: s.address, upiId: s.upi_id,
+      id: s.id, name: s.name, slug: s.slug, ownerName: s.owner_name, phone: s.phone, address: s.address, upiId: s.upi_id, auto: s.gateway_key ? (isTest(s) ? 'test' : 'live') : '',
       blocked: !!s.blocked, createdAt: s.created_at, items: s.items, orders: s.orders, today: s.today, sales: s.sales, unpaid: s.unpaid,
-      stage: s.orders ? 'Taking orders' : !s.items ? 'No menu yet' : !s.upi_id ? 'No UPI ID' : !s.qr_at ? 'QR not opened' : 'Waiting for first order',
+      stage: s.orders ? 'Taking orders' : !s.items ? 'No menu yet' : !canPay(s) ? 'No UPI ID' : !s.qr_at ? 'QR not opened' : 'Waiting for first order',
     })),
     newToday: shops.filter(s => s.created_at >= t0).length, reports, log: activity,
   };
@@ -640,20 +772,24 @@ const PAGES = [
   [/^\/$/, 'owner.html'], [/^\/s\/[\w-]+$/, 'menu.html'], [/^\/o\/[\w-]+$/, 'order.html'],
   [/^\/bill\/[\w-]+$/, 'bill.html'], [/^\/board\/[\w-]+$/, 'board.html'], [/^\/admin$/, 'admin.html'],
 ];
+const RZP = 'https://*.razorpay.com';
+const ORDER_CSP = `default-src 'self'; script-src 'self' ${RZP}; frame-src ${RZP}; connect-src 'self' ${RZP}; img-src 'self' data: blob: ${RZP}; style-src 'self' 'unsafe-inline' ${RZP}; font-src 'self' ${RZP}; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self' ${RZP}`;
 async function serveFile(res, name) {
   const folder = name.endsWith('.html') ? 'pages' : 'assets';
   const data = await fs.promises.readFile(path.join(FRONTEND, folder, name)).catch(() => fail(404, 'Not found'));
   res.writeHead(200, { 'Content-Type': TYPES[path.extname(name)], 'Cache-Control': name.endsWith('.woff2') ? 'public, max-age=31536000, immutable' : 'no-cache' });
   res.end(data);
 }
-async function readBody(req, max) {
+async function readBody(ctx, max) {
+  const { req } = ctx;
   if (!/^application\/json/.test(req.headers['content-type'] || '')) fail(415, 'Expected JSON');
   const chunks = [];
   let size = 0;
   // Keep the connection open when refusing, so the person sees the message and not "No connection".
   for await (const c of req.iterator({ destroyOnReturn: false })) { size += c.length; if (size > max) fail(413, 'Too large'); chunks.push(c); }
+  ctx.raw = Buffer.concat(chunks);
   try {
-    const b = JSON.parse(Buffer.concat(chunks).toString() || '{}');
+    const b = JSON.parse(ctx.raw.toString() || '{}');
     if (b && typeof b === 'object' && !Array.isArray(b)) return b;
   } catch {}
   fail(400, 'Bad request');
@@ -679,7 +815,7 @@ export async function handler(req, res) {
       if (!hit) continue;
       const ctx = { req, res, url, params: hit.groups || {}, body: {} };
       if (max > SMALL) await owner(ctx);
-      if (method !== 'GET') ctx.body = await readBody(req, max);
+      if (method !== 'GET') ctx.body = await readBody(ctx, max);
       const out = await fn(ctx);
       if (!res.writableEnded) {
         res.setHeader('Content-Type', 'application/json');
@@ -691,6 +827,11 @@ export async function handler(req, res) {
     if (p.startsWith('/api/')) fail(404, 'Not found');
     if (req.method !== 'GET' && req.method !== 'HEAD') fail(405, 'Not allowed');
     const page = PAGES.find(([re]) => re.test(p));
+    if (page?.[1] === 'order.html') {      // the only page that opens Razorpay's payment window
+      res.setHeader('Content-Security-Policy', ORDER_CSP);
+      res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
+      res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');      // Razorpay sees the site's name, never the order's address
+    }
     if (page) return await serveFile(res, page[1]);
     if (/^\/[\w-]+\.(js|css|svg|png|webmanifest|woff2)$/.test(p)) return await serveFile(res, path.basename(p));
     fail(404, 'Not found');

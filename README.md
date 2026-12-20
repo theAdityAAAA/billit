@@ -23,7 +23,7 @@ Run the tests with `npm test`.
 |---|---|
 | `frontend/pages` | One HTML file for each page |
 | `frontend/assets` | The browser code, styles and icon. Anyone can download these files, so never put a secret here. |
-| `backend` | The server: `app.js` (all the rules and addresses), `db.js` (database), `menu-reader.js` (menu photos), `server.js` (starts it) |
+| `backend` | The server: `app.js` (all the rules and addresses), `db.js` (database), `menu-reader.js` (menu photos), `gateway.js` (Razorpay), `server.js` (starts it) |
 | `backend/test`, `backend/scripts` | Tests, and the one-time copy from the old version |
 | `api` | A small file that Vercel needs. It must stay here. |
 | `data` | Private: the local database, admin password and backups. Never upload it. |
@@ -35,6 +35,15 @@ Owners can add a whole menu by pasting text, which needs no setup, or from photo
     ANTHROPIC_API_KEY=your-key
 
 Photos are sent to Anthropic and each one costs money. The limits are 15 a day per shop and 200 a day in total (top of `backend/app.js`). Set a spending limit in the Console too.
+
+## Payments
+
+Each shop uses one of these:
+
+- **UPI ID (default):** the customer pays the shop's UPI ID and taps "I have paid". Staff check their own UPI app and tap "Mark paid".
+- **Razorpay (optional):** the owner opens **Shop > Automatic payment check** and pastes the Key ID and Key Secret of the shop's own Razorpay account. Orders then reach the queue only after Razorpay confirms the payment, and the money goes to the shop's account. Billit never holds it.
+
+Keys that start with `rzp_test_` take no real money. Billit checks every payment with Razorpay itself, so the webhook shown in the Shop tab is optional. It only makes confirmation faster.
 
 ## Database
 
@@ -56,6 +65,7 @@ To move data from the old SQLite version into an empty database:
 |---|---|
 | `DATABASE_URL` | Required. The Supabase connection string. |
 | `ADMIN_PASSWORD` | Required for admin login. At least 12 characters, and known only to your team. |
+| `SECRETS_KEY` | Required for Razorpay. A random text of at least 32 characters that locks the shops' Razorpay secrets. Keep a copy: if it changes, every shop must connect again. |
 | `BASE_URL` | The permanent address, like `https://billit.example`. QR codes contain it, so set it before printing any. |
 | `ANTHROPIC_API_KEY` | Optional. Turns on menu photos. |
 | `DATABASE_CA` | Only for a database that is not Supabase and uses its own certificate. |
@@ -72,7 +82,8 @@ In the admin panel, **Download all data** saves shops, menus, orders and reports
 
 ## Not built yet
 
-- Automatic UPI confirmation. An order is hidden from the shop until the customer taps "I have paid". Staff then check their own UPI app and tap "Mark paid".
+- Adding shops to Razorpay for them. Each shop opens its own account. Doing it from Billit needs Razorpay's Aggregator approval.
+- Refunds from Billit. Shops refund in their Razorpay dashboard.
 - Phone number check by OTP. Owners log in with a password, and the Billit team can reset it.
 - Part payment (advance) for cakes.
 - Play Store app.

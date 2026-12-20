@@ -21,14 +21,14 @@ const shopRows = () => {
   const list = data.shops.filter(s => (!stage || (stage === 'Blocked' ? s.blocked : s.stage === stage)) && `${s.name} ${s.ownerName} ${s.phone} ${s.address}`.toLowerCase().includes(q.toLowerCase()));
   return list.map(s => `<tr><td><b>${esc(s.name)}</b> ${s.blocked ? '<span class="tag bad">Blocked</span>' : ''}<br><span class="soft">${esc(s.address)}</span></td>
     <td>${esc(s.ownerName)}<br><a href="tel:${esc(s.phone)}">${esc(s.phone)}</a></td>
-    <td><span class="tag ${s.stage === 'Taking orders' ? 'ok' : 'warn'}">${s.stage}</span><br><span class="soft">${s.items} items${s.upiId ? '' : ', no UPI ID'}</span></td>
+    <td><span class="tag ${s.stage === 'Taking orders' ? 'ok' : 'warn'}">${s.stage}</span><br><span class="soft">${s.items} items${s.auto ? `, Razorpay${s.auto === 'test' ? ' (test)' : ''}` : s.upiId ? '' : ', no UPI ID'}</span></td>
     <td class="num">${s.today} today<br><span class="soft">${s.orders} in total</span></td><td class="num">${money(s.sales)}<br><span class="soft">${s.unpaid} never paid</span></td>
     <td>${when(s.createdAt)}</td>
     <td><a class="btn plain" href="/s/${esc(s.slug)}" target="_blank">View</a><button class="plain" data-reset="${s.id}">Reset password</button><button class="plain danger" data-block="${s.id}">${s.blocked ? 'Unblock' : 'Block'}</button></td></tr>`).join('')
     || '<tr><td colspan="7" class="soft">No shops match.</td></tr>';
 };
 
-const ACTION = { registered: 'Shop registered', upi_changed: 'UPI ID changed', refunded: 'Order refunded', blocked: 'Shop blocked', unblocked: 'Shop unblocked', password_reset: 'Password reset', logged_in: 'Admin logged in', login_failed: 'Wrong admin password tried', report_resolved: 'Report resolved', data_downloaded: 'All data downloaded' };
+const ACTION = { registered: 'Shop registered', upi_changed: 'UPI ID changed', gateway_connected: 'Razorpay connected', gateway_removed: 'Razorpay disconnected', refunded: 'Order refunded', blocked: 'Shop blocked', unblocked: 'Shop unblocked', password_reset: 'Password reset', logged_in: 'Admin logged in', login_failed: 'Wrong admin password tried', report_resolved: 'Report resolved', data_downloaded: 'All data downloaded' };
 function draw() {
   const s = data.shops, sum = k => s.reduce((a, x) => a + x[k], 0), open = data.reports.filter(r => !r.resolved).length;
   $('#app').innerHTML = `<div class="wrap wide stack"><div class="row between"><h1>Billit team</h1><div class="row"><a class="btn" href="/api/admin/export" download>Download all data</a><button data-act="refresh">Refresh</button><button data-act="logout">Log out</button></div></div>
