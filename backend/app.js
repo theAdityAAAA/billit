@@ -7,6 +7,7 @@ import { get, all, run, tx, log, isDuplicate, DATA_DIR } from './db.js';
 import { readMenu, ReaderError } from './menu-reader.js';
 import * as gateway from './gateway.js';
 import * as plan from './plan.js';
+import * as push from './push.js';
 
 const FRONTEND = path.join(import.meta.dirname, '..', 'frontend');
 const MIN = 60_000, HOUR = 60 * MIN, DAY = 24 * HOUR;
@@ -114,10 +115,16 @@ const cookie = (req, name) => req.headers.cookie?.split(/;\s*/).find(c => c.star
 function setCookie(ctx, kind, value, ttl) {
   ctx.res.setHeader('Set-Cookie', `billit_${kind}=${value}; Path=/; HttpOnly; SameSite=${kind === 'admin' ? 'Strict' : 'Lax'}; Max-Age=${Math.floor(ttl / 1000)}${isHttps(ctx.req) ? '; Secure' : ''}`);
 }
+const OWNER_LOGIN = 60 * DAY;
 async function startSession(ctx, kind, shopId) {
-  const t = rand(32), ttl = kind === 'admin' ? 12 * HOUR : 60 * DAY;
+  const t = rand(32), ttl = kind === 'admin' ? 12 * HOUR : OWNER_LOGIN;
   await run('INSERT INTO sessions VALUES (?,?,?,?)', sha(t), kind, shopId, Date.now() + ttl);
   setCookie(ctx, kind, t, ttl);
+}
+// A shop in use stays logged in. Otherwise its alerts would stop after 60 days without anyone noticing.
+async function keepLogin(ctx) {
+  const t = cookie(ctx.req, 'billit_owner'), now = Date.now();
+  if (await get("UPDATE sessions SET expires=? WHERE hash=? AND kind='owner' AND expires>? AND expires<? RETURNING hash", now + OWNER_LOGIN, sha(t), now, now + OWNER_LOGIN - DAY)) setCookie(ctx, 'owner', t, OWNER_LOGIN);
 }
 async function endSession(ctx, kind) {
   const t = cookie(ctx.req, 'billit_' + kind);
@@ -248,8 +255,10 @@ async function settle(o, s) {
   if (!payment) return false;
   const now = Date.now();
   // Also when the order had expired or was cancelled: the money has arrived, so the shop must see it. Only once, so staff can still undo.
-  return !!await get(`UPDATE orders SET status='paid', paid_at=?, claimed_at=COALESCE(claimed_at, ?), seen=0, gateway_payment=?, updated_at=?
+  const done = await get(`UPDATE orders SET status='paid', paid_at=?, claimed_at=COALESCE(claimed_at, ?), seen=0, gateway_payment=?, updated_at=?
     WHERE id=? AND gateway_payment='' AND status IN ('new','expired','cancelled') RETURNING id`, now, now, payment, now, o.id);
+  if (done) await push.alertShop(s.id);
+  return !!done;
 }
 // Pages ask often, so each order is looked up at Razorpay at most once in every `gap`.
 async function check(o, s, gap) {
@@ -491,9 +500,10 @@ on('POST', '/api/password', async ctx => {
 });
 on('GET', '/api/me', async ctx => {
   let s = await owner(ctx);
+  await keepLogin(ctx);
   const base = origin(ctx.req);
   if (await checkPlan(s.id, 5000)) s = await shopById(s.id);      // someone may have paid and closed the page
-  return { shop: ownerShop(s), plan: planOf(s), menu: await menuOf(s.id), shopUrl: `${base}/s/${s.slug}`, boardUrl: `${base}/board/${s.slug}` };
+  return { shop: ownerShop(s), plan: planOf(s), menu: await menuOf(s.id), alertKey: await push.publicKey(), shopUrl: `${base}/s/${s.slug}`, boardUrl: `${base}/board/${s.slug}` };
 });
 on('POST', '/api/pause', async ctx => { await run('UPDATE shops SET paused=? WHERE id=?', ctx.body.paused ? 1 : 0, (await owner(ctx)).id); return OK; });
 on('PUT', '/api/shop', async ctx => {
@@ -509,6 +519,39 @@ on('PUT', '/api/shop', async ctx => {
     str(b.name, 60, 'Shop name'), str(b.address, 200, 'Address', false), str(b.gstin, 20, 'GSTIN', false), str(b.fssai, 20, 'FSSAI number', false),
     opens, closes, upi, str(b.upiName, 60, 'Name on UPI account', false), s.id);
   if (upi !== s.upi_id) await log('owner', s.id, 'upi_changed', `${s.upi_id || '(none)'} → ${upi || '(none)'}`);
+  return OK;
+});
+
+// ---------- new-order alerts on the shop's phones ----------
+const MAX_PHONES = 10;
+const sessionOf = ctx => sha(cookie(ctx.req, 'billit_owner'));
+// What a phone shows when it is woken. Also used for a test, when there is nothing new.
+on('GET', '/api/alerts', async ctx => {
+  const s = await owner(ctx);
+  await keepLogin(ctx);
+  const rows = await all("SELECT * FROM orders WHERE shop_id=? AND seen=0 AND claimed_at IS NOT NULL AND status IN ('new','paid') ORDER BY claimed_at DESC, id DESC LIMIT 100", s.id);
+  if (!rows.length) return { title: 'Billit alerts are on', body: 'New orders will show here like this. None are waiting now.', test: true };
+  if (rows.length > 1) return { title: `${rows.length} new orders`, body: rows.slice(0, 8).map(o => '#' + o.token).join(', ') + (rows.length > 8 ? ' and more' : '') };
+  const [o] = rows, lines = JSON.parse(o.lines);
+  const food = lines.slice(0, 3).map(l => `${l.qty} × ${l.name}${l.variant ? ` (${l.variant})` : ''}`).join(', ') + (lines.length > 3 ? ` and ${lines.length - 3} more` : '');
+  return { title: `New order #${o.token} · ₹${(o.total / 100).toLocaleString('en-IN')}`, body: `${food}\n${o.gateway_payment ? 'Payment confirmed.' : 'Customer says paid. Check your UPI app.'}` };
+});
+on('POST', '/api/alerts', async ctx => {
+  const s = await owner(ctx), { endpoint } = ctx.body;
+  if (!push.allowed(endpoint)) {
+    if (URL.canParse(endpoint)) console.error('Alerts: unknown message service', new URL(endpoint).hostname);
+    fail(400, 'Alerts do not work in this browser yet. Please use Chrome.');
+  }
+  await run('INSERT INTO push_subs (shop_id,session,endpoint,created_at) VALUES (?,?,?,?) ON CONFLICT (endpoint) DO UPDATE SET shop_id=excluded.shop_id, session=excluded.session',
+    s.id, sessionOf(ctx), endpoint, Date.now());
+  await run('DELETE FROM push_subs WHERE shop_id=? AND id NOT IN (SELECT id FROM push_subs WHERE shop_id=? ORDER BY id DESC LIMIT ?)', s.id, s.id, MAX_PHONES);
+  return OK;
+});
+on('DELETE', '/api/alerts', async ctx => { await run('DELETE FROM push_subs WHERE shop_id=? AND endpoint=?', (await owner(ctx)).id, String(ctx.body.endpoint ?? '')); return OK; });
+on('POST', '/api/alerts/test', async ctx => {
+  const s = await owner(ctx);
+  await limit('alert:' + s.id, 20, HOUR);
+  if (!await push.alertShop(s.id, sessionOf(ctx))) fail(502, 'The test alert could not be sent. Turn alerts off and on again.');
   return OK;
 });
 
@@ -747,9 +790,10 @@ on('POST', '/api/o/:pid/claim', async ctx => {
   if ((await shopById(shop_id)).gateway_key) fail(409, 'Payments at this shop are confirmed automatically. Please reload this page.');
   await limit(`claim:${shop_id}:${clientIp(ctx.req)}`, 30, 10 * MIN, 'Too many payments from this network. Please show your payment at the counter.');
   // Only the first "I have paid" rings at the shop. Tapping again can't ring it once staff have seen it.
-  const done = await get(`UPDATE orders SET status='new', seen=CASE WHEN claimed_at IS NULL THEN 0 ELSE seen END, claimed_at=COALESCE(claimed_at, ?), utr=?, updated_at=? WHERE pid=? AND status IN ('new','expired') AND created_at>? RETURNING id`,
+  const done = await get(`UPDATE orders SET status='new', seen=CASE WHEN claimed_at IS NULL THEN 0 ELSE seen END, claimed_at=COALESCE(claimed_at, ?), utr=?, updated_at=? WHERE pid=? AND status IN ('new','expired') AND created_at>? RETURNING claimed_at`,
     now, utr, now, ctx.params.pid, now - DAY);
   if (!done) { await orderByPid(ctx.params.pid); fail(409, 'This order can no longer be updated. Please speak to the shop.'); }
+  if (done.claimed_at === now) await push.alertShop(shop_id);      // the first tap only
   return OK;
 });
 on('POST', '/api/o/:pid/cancel', async ctx => {

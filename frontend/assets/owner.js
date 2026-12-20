@@ -1,4 +1,5 @@
 import { $, esc, money, api, toast, poll, beep, soundOn, when, time, lineText, dietTag } from './common.js';
+import * as alerts from './alerts.js';
 import { parseMenu, parsePrices, showPrices } from './menu-text.js';
 
 let shop, menu, links, tab = 'orders', orders = null, ordersKey = '', view = 'now', report = { span: 1, day: '' };
@@ -73,6 +74,7 @@ async function refresh() {
     $('#offline').hidden = true;
     if (ask < shown) return;      // a newer list is already on screen
     shown = ask;
+    if (fresh().length && !next.active.some(o => !o.seen)) alerts.clear();
     if (next.plan.locked !== plan.locked) { plan = next.plan; ordersKey = key; orders = next; frame(); return; }
     plan = next.plan;
     if (key !== ordersKey) {
@@ -103,6 +105,26 @@ function drawAlert() {
   if (box.dataset.html !== html) { box.innerHTML = html; box.dataset.html = html; }
 }
 addEventListener('pointerup', () => setTimeout(() => shop && drawAlert(), 200));
+navigator.serviceWorker?.addEventListener('message', e => { if (e.data === 'orders') refresh(); });
+
+// ---------- alerts on this phone ----------
+const LATER = 'billit-alerts-later';
+const IPHONE = 'On iPhone: tap the Share button in Safari, choose <b>Add to Home Screen</b>, then open Billit from your Home Screen and turn on alerts there.';
+function offerAlerts() {
+  if (!['off', 'iphone'].includes(alerts.state) || localStorage.getItem(LATER)) return '';
+  return `<div class="card stack"><div><h2>Get new orders on this phone</h2><p>${alerts.state === 'iphone' ? IPHONE : 'See and hear an alert when an order is paid, even if Billit is closed or the phone is locked.'}</p></div>
+    <div class="row">${alerts.state === 'off' ? '<button class="primary grow" data-act="alerton">Turn on alerts</button>' : ''}<button data-act="alertlater">Not now</button></div></div>`;
+}
+const alertCard = () => `<div class="card stack" id="alerts"><h2>New-order alerts</h2>${{
+  on: `<p><span class="tag ok">On for this phone</span></p><p>You get an alert when an order is paid, even if Billit is closed or the phone is locked.</p>
+    <p class="soft">Some phones delay alerts to save battery, so keep Billit open when the shop is busy. If no alert comes, allow notifications and sound for your browser in the phone's settings.</p>
+    <div class="row"><button class="grow" data-act="alerttest">Send a test alert</button><button data-act="alertoff">Turn off</button></div>`,
+  off: `<p>Get an alert on this phone when an order is paid, even if Billit is closed or the phone is locked. Turn it on separately on each phone.</p><button class="primary" data-act="alerton">Turn on alerts</button>`,
+  blocked: `<p><span class="tag bad">Blocked</span></p><p>Notifications are blocked for Billit on this phone. In your browser, open the settings for this site, allow <b>Notifications</b>, then reload this page.</p>`,
+  iphone: `<p>${IPHONE}</p>`,
+  none: '<p>This browser cannot show alerts. Open Billit in Chrome on your phone to use them.</p>',
+}[alerts.state]}</div>`;
+function redrawAlerts() { if (tab === 'shop') { if ($('#alerts')) $('#alerts').outerHTML = alertCard(); } else if (tab === 'orders') drawOrders(); }
 
 const ACTIONS = {
   new: [['paid', 'Mark paid', 'primary'], ['cancelled', 'Cancel', 'danger']],
@@ -138,7 +160,7 @@ function drawOrders() {
     return `<section class="stack"><h2>${title} <span class="soft num">${list.length}</span></h2>${list.map(orderCard).join('') || '<p class="soft">None</p>'}</section>`;
   };
   const tabs = [['now', `Today (${now.length})`], ['later', `Advance (${later.length})`], ['done', 'Finished'], ['unpaid', 'Not paid']];
-  $('#main').innerHTML = `<div class="stack"><div class="row between">
+  $('#main').innerHTML = `<div class="stack">${offerAlerts()}<div class="row between">
       <div class="row">${tabs.map(([k, v]) => `<button data-view="${k}" class="${k === view ? 'primary' : ''}">${v}</button>`).join('')}</div>
       <div class="row">${plan.locked ? '' : `<a class="btn" href="/s/${esc(shop.slug)}?staff=1">Add counter order</a>`}<button data-act="pause">${orders.paused ? 'Resume orders' : 'Pause orders'}</button></div></div>
     ${orders.paused ? '<p class="note warn">Orders are paused. Customers can see the menu but cannot order.</p>' : ''}
@@ -358,6 +380,7 @@ function drawShop() {
       <label>GSTIN <small>(optional, printed on bills)</small><input name="gstin" maxlength="20" value="${esc(s.gstin)}"></label>
       <label>FSSAI licence number <small>(optional, printed on bills)</small><input name="fssai" maxlength="20" value="${esc(s.fssai)}"></label>
       <p class="error" role="alert" hidden></p><button class="primary">Save</button></form>
+    ${alertCard()}
     ${gatewayCard(s)}
     <form id="pw" class="card stack"><h2>Change password</h2><label>Current password<input type="password" name="current" required autocomplete="current-password"></label>
       <label>New password<input type="password" name="next" required minlength="8" autocomplete="new-password"></label><p class="error" role="alert" hidden></p><button class="primary">Change password</button></form>
@@ -404,6 +427,15 @@ document.addEventListener('click', async e => {
     else if (d.act === 'print') print();
     else if (d.act === 'seen') { await api('POST', '/api/orders/seen', {}); if (tab !== 'orders') { tab = 'orders'; frame(); } await refresh(); }
     else if (d.act === 'pause') { await api('POST', '/api/pause', { paused: !orders.paused }); await refresh(); }
+    else if (d.act === 'alerton') {
+      b.disabled = true;
+      b.textContent = 'Turning on…';
+      try { await alerts.turnOn(links.alertKey); toast('Alerts are on. A test alert should come in a few seconds.'); await api('POST', '/api/alerts/test', {}); }
+      finally { redrawAlerts(); }
+    }
+    else if (d.act === 'alertoff') { await alerts.turnOff(); localStorage.setItem(LATER, 1); redrawAlerts(); toast('Alerts are off on this phone'); }
+    else if (d.act === 'alerttest') { b.disabled = true; try { await api('POST', '/api/alerts/test', {}); toast('Test alert sent'); } finally { b.disabled = false; } }
+    else if (d.act === 'alertlater') { localStorage.setItem(LATER, 1); redrawAlerts(); toast('You can turn on alerts in the Shop tab'); }
     else if (d.act === 'logout') { await api('POST', '/api/logout', {}); location.href = '/'; }
   } catch (e2) { toast(e2.message); }
 });
@@ -423,6 +455,7 @@ async function start() {
   }
   frame();
   await refresh();
+  alerts.look().then(() => { redrawAlerts(); if (orders && !fresh().length) alerts.clear(); });
 }
 
 await start();
