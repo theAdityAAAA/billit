@@ -130,6 +130,15 @@ tr + tr td { border-top: 1px solid var(--line); }
 .poster .how { font-size: calc(4.6 * var(--u)); font-weight: 700; }
 .poster .by { display: flex; justify-content: center; align-items: center; gap: calc(2 * var(--u)); }
 .poster .by .logo { width: auto; height: calc(7 * var(--u)); }
+.poster .plogo { display: block; height: calc(16 * var(--u)); width: auto; max-width: 80cqw; object-fit: contain; margin-top: calc(-3 * var(--u)); }
+/* A shop with the classic look gets a card to match: cream paper, gold band, thin gold frame. */
+@font-face { font-family: Playfair; font-weight: 400 700; font-display: swap; src: url(/playfair-latin.woff2) format("woff2"); unicode-range: U+0000-00FF,U+2000-206F,U+20AC,U+2122,U+FEFF; }
+.poster.classic { background: #fdf8ee; print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+.poster.classic > div { background: none; box-shadow: inset 0 0 0 calc(2.5 * var(--u)) #fdf8ee, inset 0 0 0 calc(2.5 * var(--u) + 1px) #a9793a, inset 0 0 0 calc(3.4 * var(--u)) #fdf8ee, inset 0 0 0 calc(3.4 * var(--u) + 1px) #d9c39a; padding-top: calc(9 * var(--u)); }
+.poster.classic h2 { font-family: Playfair, Georgia, serif; font-weight: 500; color: #2b2118; }
+.poster.classic .scan { color: #fff; background: #8a6128; font-family: Playfair, Georgia, serif; font-weight: 600; letter-spacing: .12em; font-size: calc(8.5 * var(--u)); margin-inline: calc(3.4 * var(--u) + 1px); align-self: stretch; }
+.poster.classic .code { mix-blend-mode: multiply; }
+.poster.classic p:not(.scan) { color: #2b2118; }
 .scroll { overflow-x: auto; }
 
 @media (max-width: 640px) {
@@ -183,9 +192,9 @@ tr + tr td { border-top: 1px solid var(--line); }
 .info ul { padding-left: 22px; }
 .info li { margin-bottom: 5px; }
 .info a { overflow-wrap: anywhere; }
-.price { text-align: center; background: #fff; border: 2px solid var(--brand); border-radius: 12px; padding: 18px; margin-bottom: 18px; }
-.price p { margin: 0; }
-.price b { display: block; font-size: 1.9rem; line-height: 1.3; }
+.pricecard { text-align: center; background: #fff; border: 2px solid var(--brand); border-radius: 12px; padding: 18px; margin-bottom: 18px; }
+.pricecard p { margin: 0; }
+.pricecard b { display: block; font-size: 1.9rem; line-height: 1.3; }
 .facts dt { color: var(--soft); font-size: .9rem; }
 .facts dd { margin: 0 0 12px; font-weight: 600; }
 .sitefoot { text-align: center; color: var(--soft); font-size: .92rem; padding: 18px 16px 30px; }
@@ -193,13 +202,13 @@ tr + tr td { border-top: 1px solid var(--line); }
 .sitefoot a { padding: 11px 10px; }
 
 /* owner menu: one column for each category */
-.board { columns: 270px; column-gap: 14px; }
-.col { break-inside: avoid; display: block; width: 100%; margin: 0 0 14px; background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 8px 10px 4px; }
-.col header { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; padding: 4px 4px 6px; border-bottom: 2px solid var(--brand); }
-.col h2 { font-size: 1.05rem; overflow-wrap: anywhere; }
+.mboard { columns: 270px; column-gap: 14px; }
+.mcol { break-inside: avoid; display: block; width: 100%; margin: 0 0 14px; background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 8px 10px 4px; }
+.mcol header { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; padding: 4px 4px 6px; border-bottom: 2px solid var(--brand); }
+.mcol h2 { font-size: 1.05rem; overflow-wrap: anywhere; }
 .colbar { display: flex; flex-wrap: wrap; margin: 0 -6px; }
 .colbar .plain { font-size: .88rem; min-height: 40px; padding: 6px; }
-.col ul { list-style: none; margin: 0; padding: 0; }
+.mcol ul { list-style: none; margin: 0; padding: 0; }
 .mrow { display: flex; align-items: center; border-top: 1px solid var(--line); }
 .sw { display: flex; padding: 12px 8px 12px 2px; cursor: pointer; }
 .mbtn { flex: 1; min-width: 0; justify-content: flex-start; gap: 8px; border: 0; background: none; padding: 7px 4px; min-height: 50px; text-align: left; font-weight: 400; }
@@ -212,6 +221,8 @@ tr + tr td { border-top: 1px solid var(--line); }
 .newcol { border-style: dashed; color: var(--brand); min-height: 90px; justify-content: center; }
 .jump { position: static; }
 @media (max-width: 699px) {
-  .board { columns: auto; display: flex; align-items: flex-start; gap: 12px; overflow-x: auto; scroll-snap-type: x mandatory; margin-inline: -16px; padding: 0 16px 8px; scroll-padding-inline: 16px; }
-  .col { flex: 0 0 86%; margin: 0; scroll-snap-align: start; }
+  .mboard { columns: auto; display: flex; align-items: flex-start; gap: 12px; overflow-x: auto; scroll-snap-type: x mandatory; margin-inline: -16px; padding: 0 16px 8px; scroll-padding-inline: 16px; }
+  .mcol { flex: 0 0 86%; margin: 0; scroll-snap-align: start; }
 }
+.shoplogo { max-height: 64px; max-width: 180px; object-fit: contain; background: repeating-conic-gradient(#f1eef4 0 25%, #fff 0 50%) 0 0 / 16px 16px; border-radius: 6px; padding: 4px; }
+.choice small { font-weight: 400; color: var(--soft); }

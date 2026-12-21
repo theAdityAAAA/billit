@@ -94,6 +94,9 @@ CREATE INDEX IF NOT EXISTS bills_shop ON bills(shop_id, status);
 CREATE UNIQUE INDEX IF NOT EXISTS bills_one_per_table ON bills(shop_id, table_no) WHERE status='open' AND table_no IS NOT NULL;
 CREATE INDEX IF NOT EXISTS orders_bill ON orders(bill_id) WHERE bill_id IS NOT NULL;
 ALTER TABLE bills ENABLE ROW LEVEL SECURITY`;
+// How the customer pages look: the bright Billit look, or a classic cream-and-gold one. A shop can add its own logo.
+const LOOKS = `
+ALTER TABLE shops ADD COLUMN IF NOT EXISTS look TEXT NOT NULL DEFAULT 'bright', ADD COLUMN IF NOT EXISTS logo TEXT NOT NULL DEFAULT ''`;
 const TABLES = ['shops', 'items', 'orders', 'counters', 'sessions', 'limits', 'reports', 'log', 'photos'];
 
 async function connect() {
@@ -109,22 +112,36 @@ async function connect() {
     const size = process.env.VERCEL ? { max: 3, idleTimeoutMillis: 10_000 } : { max: 5, idleTimeoutMillis: 600_000 };
     const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL, ssl, ...size, connectionTimeoutMillis: 10_000, query_timeout: 15_000, keepAlive: true, keepAliveInitialDelayMillis: 30_000 });
     pool.on('error', e => console.error('Database connection lost:', e.message));
+    // Supabase's pooler shares each database connection between clients. If any tool leaves one read-only, every write that
+    // lands on it fails. So a write refused as read-only is tried once more, in a transaction that first switches that
+    // connection back. A transaction keeps one connection throughout, so the switch and the retry happen on the same one.
+    const inTx = async (fn, heal) => {
+      const c = await pool.connect();
+      let broken;
+      try {
+        await c.query('BEGIN');
+        if (heal) await c.query('SET SESSION default_transaction_read_only = off; SET TRANSACTION READ WRITE');
+        const result = await fn(c);
+        await c.query('COMMIT');
+        return result;
+      } catch (e) {
+        await c.query('ROLLBACK').catch(err => { broken = err; });
+        throw e;
+      } finally { c.release(broken); }
+    };
+    const readOnly = e => e.code === '25006';
     return {
-      query: (sql, args) => pool.query(sql, args),
+      query: (sql, args) => pool.query(sql, args).catch(e => {
+        if (!readOnly(e)) throw e;
+        console.error('A shared database connection was read-only. Switched it back.');
+        return inTx(c => c.query(sql, args), true);
+      }),
       close: () => pool.end(),
-      async tx(fn) {
-        const c = await pool.connect();
-        let broken;
-        try {
-          await c.query('BEGIN');
-          const result = await fn(c);
-          await c.query('COMMIT');
-          return result;
-        } catch (e) {
-          await c.query('ROLLBACK').catch(err => { broken = err; });
-          throw e;
-        } finally { c.release(broken); }
-      },
+      tx: fn => inTx(fn, false).catch(e => {
+        if (!readOnly(e)) throw e;
+        console.error('A shared database connection was read-only. Switched it back.');
+        return inTx(fn, true);
+      }),
     };
   }
   if (process.env.VERCEL || process.env.NODE_ENV === 'production') throw new Error('Set DATABASE_URL to your Supabase connection string');
@@ -138,7 +155,8 @@ async function open() {
   const conn = await connect();
   const { rows } = await conn.query(`SELECT to_regclass('photos') AS ok, to_regclass('gateways') AS payments, to_regclass('plan_payments') AS plans, to_regclass('push_subs') AS alerts,
     EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='orders' AND column_name='ready_at') AS timers,
-    to_regclass('bills') AS bills`);
+    to_regclass('bills') AS bills,
+    EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='shops' AND column_name='logo') AS looks`);
   if (!rows[0].ok) {
     await conn.tx(async c => {
       await c.query('SELECT pg_advisory_xact_lock(7240115)');      // two servers starting at once must not both create tables
@@ -147,7 +165,7 @@ async function open() {
       for (const t of TABLES) await c.query(`ALTER TABLE ${t} ENABLE ROW LEVEL SECURITY`);
     });
   }
-  for (const [done, changes] of [[rows[0].payments, PAYMENTS], [rows[0].plans, PLANS], [rows[0].alerts, ALERTS], [rows[0].timers, TIMERS], [rows[0].bills, BILLS]]) {
+  for (const [done, changes] of [[rows[0].payments, PAYMENTS], [rows[0].plans, PLANS], [rows[0].alerts, ALERTS], [rows[0].timers, TIMERS], [rows[0].bills, BILLS], [rows[0].looks, LOOKS]]) {
     if (done) continue;
     await conn.tx(async c => {
       await c.query('SELECT pg_advisory_xact_lock(7240115)');

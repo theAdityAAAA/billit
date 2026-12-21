@@ -1,4 +1,4 @@
-import { $, esc, money, api, toast, newId, lastPath, dietTag } from './common.js';
+import { $, esc, money, api, toast, newId, lastPath, dietTag, shopTitle, applyLook } from './common.js';
 import { draw, topping } from './art.js';
 
 const slug = lastPath();
@@ -63,7 +63,10 @@ const clock = t => { const [h, m] = t.split(':').map(Number); return `${h % 12 |
 const notice = h => (h % 24 ? `${h} hour${h > 1 ? 's' : ''}` : `${h / 24} day${h > 24 ? 's' : ''}`);
 const canOrder = i => i.available && !closedOnline();
 // The shop's own photo if there is one, otherwise a drawing made from the item's name.
-const pic = i => (i.photo ? `<img src="${esc(i.photo)}" alt="" loading="lazy">` : draw(i.name, i.category));
+// The classic look shows only real photos, never drawings.
+const classic = () => shop.look === 'classic';
+const cakes = () => ['bakery', 'sweets'].includes(shop.kind);
+const pic = i => (i.photo ? `<img src="${esc(i.photo)}" alt="" loading="lazy">` : classic() ? '' : draw(i.name, i.category));
 const FIELDS = ['#f7a9bd', '#ffc53d', '#c5dc8f', '#9fd3e0', '#ffab7d', '#a5dcc0'];
 const fieldOf = c => FIELDS[Math.max(0, categories().indexOf(c)) % FIELDS.length];
 // One item stands for each category: a real photo if there is one, else a drawing unlike the others.
@@ -155,11 +158,12 @@ function drawSheet() {
 
 function render() {
   document.title = shop.name;
+  applyLook(shop);
   pickFaces();
   const cats = categories(), anyPic = cats.some(catPic);
   // The counter shows this shop's own items, one from each category.
-  const show = staff ? [] : cats.map(c => faces[c]).filter(i => i && draw(i.name, i.category)).slice(0, 5);
-  $('#app').innerHTML = `<header class="front ${show.length < 3 ? 'plainfront' : ''}"><h1>${esc(shop.name)}</h1>${shop.address ? `<p>${esc(shop.address)}</p>` : ''}
+  const show = staff || classic() ? [] : cats.map(c => faces[c]).filter(i => i && draw(i.name, i.category)).slice(0, 5);
+  $('#app').innerHTML = `<header class="front ${show.length < 3 ? 'plainfront' : ''}"><h1>${shopTitle(shop)}</h1>${shop.address ? `<p>${esc(shop.address)}</p>` : ''}
       ${!staff && shop.open && !closedOnline() ? `<p class="open">Open till ${clock(shop.closes)}</p>` : ''}
       ${show.length < 3 ? '' : `<div class="counter" aria-hidden="true">${show.map(i => `<span>${draw(i.name, i.category)}</span>`).join('')}</div>`}</header>
     <div class="info stack">${staff ? '<div class="note">Counter order: take the payment first, then add it here. <a href="/">Back to orders</a></div>' : ''}
@@ -171,7 +175,7 @@ function render() {
     ${staff ? '<button class="full" id="anyitem">Add any item, with your own price</button>' : ''}</div>
     ${menu.length ? `<nav class="cats ${anyPic ? '' : 'words'}" aria-label="Categories">${cats.map(c => `<button data-cat="${esc(c)}">${anyPic ? `<span class="dot" style="--f:${fieldOf(c)}">${catPic(c)}</span>` : ''}${esc(c)}</button>`).join('')}</nav>
     <section id="items" class="field"></section><div id="next"></div>` : ''}
-    <div class="foot soft">${menu.some(i => !i.photo && draw(i.name, i.category)) ? '<p>Drawings show the flavour. The real item may look different.</p>' : ''}
+    <div class="foot soft">${!classic() && menu.some(i => !i.photo && draw(i.name, i.category)) ? '<p>Drawings show the flavour. The real item may look different.</p>' : ''}
       ${staff ? '' : '<button class="plain" id="report">Report a problem with this shop</button><p>Ordering by <img class="logo small" src="/logo.svg" alt="Billit"></p><p><a href="/privacy">Privacy</a></p>'}</div><div id="cart"></div>`;
   drawn = '';
   if (menu.length) {
@@ -210,7 +214,7 @@ function drawLines() {
   if (!cart.length) { d.close(); return; }
   const hours = lead();
   $('#lines', d).innerHTML = cart.map((l, n) => `<div class="line"><div class="row between" style="flex-wrap:nowrap">${pic(itemOf(l)) ? `<span class="thumb">${pic(itemOf(l))}</span>` : ''}<span class="grow"><b>${esc(itemOf(l).name)}</b>${l.variant ? ` <span class="soft">${esc(l.variant)}</span>` : ''}<br><span class="num">${money(priceOf(l) * l.qty)}</span></span>${stepper(itemOf(l), { label: l.variant })}</div>
-      ${itemOf(l).allowNote ? `<label><small>Message on it (optional)</small><input name="note${n}" maxlength="150" value="${esc(l.note)}" placeholder="Happy Birthday…"></label>` : ''}</div>`).join('')
+      ${itemOf(l).allowNote ? `<label><small>${cakes() ? 'Message on it' : 'Note for the kitchen'} (optional)</small><input name="note${n}" maxlength="150" value="${esc(l.note)}" placeholder="${cakes() ? 'Happy Birthday…' : 'Which one, less spicy…'}"></label>` : ''}</div>`).join('')
     + (hours ? `<p class="note">This order will be ready in about ${notice(hours)}. You will see the time after you order.</p>`
       : staff ? '' : `<p class="soft">Usually ready about ${shop.prepMin} minutes after ${canNow() && canLater() ? 'you pay, or after the shop accepts it' : canNow() ? 'you pay' : 'the shop accepts it'}.</p>`);
   const tax = gstExtra(total());

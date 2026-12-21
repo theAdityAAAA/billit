@@ -87,3 +87,30 @@ test('photo import: good photo, problems, and the daily limit', async () => {
   for (let i = 0; i < 13; i++) last = await read();
   assert.equal(last.status, 429);
 });
+
+test('a shop can choose its look and add a logo, and only safe images are taken', async () => {
+  const png = (w, h, size = 300) => { const b = Buffer.alloc(size); Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(b); b.writeUInt32BE(13, 8); b.write('IHDR', 12, 'latin1'); b.writeUInt32BE(w, 16); b.writeUInt32BE(h, 20); return 'data:image/png;base64,' + b.toString('base64'); };
+  assert.equal((await call('PUT', '/api/shop/look', { look: 'neon' })).status, 400);
+  assert.equal((await call('PUT', '/api/shop/look', { look: 'classic' }, false)).status, 401);
+  assert.equal((await call('PUT', '/api/shop/look', { look: 'classic' })).status, 200);
+  // Not an image, an SVG (which can carry script), a lying header, a giant picture, too many bytes, or no login: all refused.
+  for (const data of ['hello', 'data:image/svg+xml;base64,' + Buffer.from('<svg onload="alert(1)"/>').toString('base64'), 'data:image/png;base64,' + Buffer.alloc(300, 1).toString('base64'), png(20000, 20000), png(400, 200, 400_000)]) {
+    assert.equal((await call('POST', '/api/shop/logo', { data })).status, data.length > 450_000 ? 413 : 400, data.slice(0, 30));
+  }
+  assert.equal((await call('POST', '/api/shop/logo', { data: png(400, 200) }, false)).status, 401);
+  const { logo } = (await call('POST', '/api/shop/logo', { data: png(400, 200) })).data;
+  assert.match(logo, /^\/uploads\/[\w-]+\.png$/);
+  const served = await fetch(base + logo);
+  assert.deepEqual([served.status, served.headers.get('content-type'), served.headers.get('x-content-type-options')], [200, 'image/png', 'nosniff']);
+  const me = (await call('GET', '/api/me')).data.shop;
+  assert.deepEqual([me.look, me.logo], ['classic', logo]);
+  const pub = (await call('GET', `/api/s/${me.slug}`, undefined, false)).data.shop;
+  assert.deepEqual([pub.look, pub.logo], ['classic', logo]);
+  // A new logo replaces the old one, and removing it deletes the file.
+  const next = (await call('POST', '/api/shop/logo', { data: png(300, 300) })).data.logo;
+  assert.equal((await fetch(base + logo)).status, 404);
+  assert.equal((await call('DELETE', '/api/shop/logo', {})).status, 200);
+  assert.equal((await fetch(base + next)).status, 404);
+  assert.equal((await call('GET', '/api/me')).data.shop.logo, '');
+  assert.equal((await fetch(base + '/uploads/x.svg')).status, 404);
+});

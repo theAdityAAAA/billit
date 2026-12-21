@@ -8,6 +8,7 @@
 @font-face { font-family: Yatra; font-weight: 400; font-display: swap; src: url(/yatra-devanagari.woff2) format("woff2"); unicode-range: U+0900-097F,U+1CD0-1CF4,U+1CF7-1CF9,U+200C-200D,U+20A8,U+20F0,U+25CC,U+A830-A839,U+A8E0-A8FF,U+11B00-11B0A; }
 @font-face { font-family: Yatra; font-weight: 400; font-display: swap; src: url(/yatra-latin-ext.woff2) format("woff2"); unicode-range: U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+0304,U+0308,U+0329,U+1D00-1DBF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C4,U+2113,U+2C60-2C7F,U+A720-A7FF; }
 @font-face { font-family: Yatra; font-weight: 400; font-display: swap; src: url(/yatra-latin.woff2) format("woff2"); unicode-range: U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD; }
+@font-face { font-family: Playfair; font-weight: 400 700; font-display: swap; src: url(/playfair-latin.woff2) format("woff2"); unicode-range: U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD; }
 :root {
   --ink: #3a0f22; --soft: #74525f; --line: #eadde2; --bg: #fff; --brand: #c4155a; --brand-soft: #fde7ef; --marigold: #ffc53d; --f: #f7a9bd;
 }
@@ -119,3 +120,51 @@ svg { display: block; width: 100%; height: auto; }
 @media (prefers-reduced-motion: reduce) { *, ::before, ::after { animation: none !important; transition: none !important; } }
 .apps { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .apps .btn { border: 1.5px solid var(--brand); color: var(--brand); min-height: 52px; }
+
+/* Shop logo in place of the name */
+.brandlogo { display: block; margin: 0 auto; max-width: min(78vw, 340px); max-height: 140px; width: auto; height: auto; object-fit: contain; }
+.front h1:has(.brandlogo) { padding-top: 14px; }
+
+/* Classic look: cream and gold, set like a printed menu. Only real photos, never drawings. */
+.look-classic {
+  --ink: #2b2118; --soft: #6b5c4b; --line: #e6d8bd; --bg: #fdf8ee; --card: #fffdf8; --brand: #8a6128; --brand-soft: #f4e9d4; --gold: #a9793a; --f: transparent;
+  background: var(--bg);
+}
+.look-classic h1, .look-classic h2, .look-classic .token, .look-classic .next { font-family: Playfair, Georgia, "Times New Roman", serif; }
+.look-classic .front { background: var(--bg); color: var(--ink); border-bottom: 1px solid var(--line); box-shadow: inset 0 -4px 0 var(--bg), inset 0 -5px 0 var(--line); }
+.look-classic .front::before { height: 10px; background: linear-gradient(var(--gold), var(--gold)) center 0 / 100% 1px no-repeat, linear-gradient(var(--line), var(--line)) center 5px / 100% 1px no-repeat; }
+.look-classic .front h1 { font-weight: 500; letter-spacing: .02em; }
+.look-classic .front .open { color: var(--brand); }
+.look-classic .front p { color: var(--soft); }
+.look-classic .front.plainfront { padding-bottom: 18px; }
+.look-classic #search { border: 1px solid #cdb68c; background: var(--card); }
+.look-classic .cats { background: var(--bg); border-bottom: 1px solid var(--line); }
+.look-classic .cats button { background: none; color: var(--soft); font: 500 .82rem/1.2 Playfair, Georgia, serif; letter-spacing: .12em; text-transform: uppercase; white-space: nowrap; }
+.look-classic .cats button[aria-current=true] { color: var(--brand); border-color: var(--gold); }
+.look-classic .field { background: transparent; padding-top: 26px; }
+.look-classic .field > * { max-width: 680px; }
+.look-classic .field h2 { color: var(--gold); font-weight: 600; font-size: clamp(1.35rem, 6vw, 1.8rem); letter-spacing: .14em; text-transform: uppercase; text-align: left; }
+.look-classic .field .soft { color: var(--soft); }
+.look-classic .rates { background: var(--card); border: 1px solid var(--line); }
+.look-classic .rates div + div { border-left-color: var(--line); }
+.look-classic .tiles.board { background: none; border-radius: 0; padding: 0; max-width: 680px; margin-top: 10px; }
+.look-classic .board .tile { padding: 14px 0; animation: none; }
+.look-classic .board .tile + .tile { border-top: 1px dotted #cdb68c; }
+.look-classic .tile h3 { font: 500 1.14rem/1.25 Playfair, Georgia, serif; text-wrap: pretty; }
+.look-classic .tile .clip { color: var(--soft); font-size: .92rem; }
+.look-classic .tile .price b { color: var(--ink); font-weight: 600; letter-spacing: .04em; }
+.look-classic .add { background: transparent; border: 1px solid var(--brand); color: var(--brand); box-shadow: none; border-radius: 999px; }
+.look-classic .tile .add, .look-classic .tile .act .primary { width: 104px; }
+.look-classic .tile .step { width: 112px; }
+.look-classic .primary { background: var(--brand); border-color: var(--brand); }
+.look-classic .step { border-color: var(--brand); border-radius: 999px; background: var(--card); }
+.look-classic .step button { color: var(--brand); }
+.look-classic .next { background: transparent; border-top: 1px solid var(--line); color: var(--ink); font-size: 1.25rem; }
+.look-classic .next small { color: var(--soft); letter-spacing: .1em; text-transform: uppercase; font-size: .78rem; }
+.look-classic .card, .look-classic dialog, .look-classic .sheet { background: var(--card); }
+.look-classic .sheet .show { background: var(--brand-soft); }
+.look-classic .number { background: var(--card); border: 1px solid var(--line); }
+.look-classic .token { color: var(--brand); }
+.look-classic .tag.table { background: var(--brand); }
+.look-classic .cartbar button { box-shadow: 0 6px 18px rgb(43 33 24 / .3); }
+.look-classic input, .look-classic select, .look-classic textarea { border-color: #d6c4a0; background: #fff; }

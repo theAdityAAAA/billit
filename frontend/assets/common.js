@@ -4,6 +4,9 @@ export const money = p => '₹' + (p / 100).toLocaleString('en-IN', { minimumFra
 const IST = { timeZone: 'Asia/Kolkata' };
 export const time = ms => new Date(ms).toLocaleTimeString('en-IN', { ...IST, hour: 'numeric', minute: '2-digit' });
 export const when = ms => new Date(ms).toLocaleString('en-IN', { ...IST, weekday: 'short', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
+// A shop's own look on its customer pages: its logo in place of its name, and the classic cream-and-gold style if it chose that.
+export const shopTitle = s => (s.logo ? `<img class="brandlogo" src="${esc(s.logo)}" alt="${esc(s.name)}">` : esc(s.name));
+export const applyLook = s => document.body.classList.toggle('look-classic', s.look === 'classic');
 export const lastPath = () => location.pathname.split('/').pop();
 // crypto.randomUUID needs https, so this also works on a shop's local network.
 export const newId = () => [...crypto.getRandomValues(new Uint8Array(16))].map(b => b.toString(16).padStart(2, '0')).join('');

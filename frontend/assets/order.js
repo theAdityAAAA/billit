@@ -1,4 +1,4 @@
-import { $, esc, money, api, toast, poll, beep, lastPath, when, lineText } from './common.js';
+import { $, esc, money, api, toast, poll, beep, lastPath, when, lineText, shopTitle, applyLook } from './common.js';
 import { draw } from './art.js';
 import { loadRazorpay, openRazorpay } from './razorpay.js';
 import { phone, APPS, appLink } from './upi.js';
@@ -64,7 +64,9 @@ function render(d) {
   const { order: o, shop } = d, paid = PAID.includes(o.status), ready = isReady();
   const [title, text] = o.status === 'paid' ? [] : HEAD[o.status] || [];
   document.title = `${o.status === 'paid' && ready ? 'READY ' : ''}#${o.token} · ${shop.name}`;
-  $('#app').innerHTML = `<header class="front plainfront"><h1>${esc(shop.name)}</h1></header><div class="wrap stack">
+  applyLook(shop);
+  const art = shop.look !== 'classic';
+  $('#app').innerHTML = `<header class="front plainfront"><h1>${shopTitle(shop)}</h1></header><div class="wrap stack">
     <p id="offline" class="note warn" hidden>No internet. This page may be out of date.</p>
     <div class="card number center stack"><p class="soft">Order number for ${esc(o.name)}</p><p class="token num">#${esc(o.token)}</p>
       ${o.pickupAt ? `<p>Ready from <b>${when(o.pickupAt)}</b></p>` : ''}
@@ -76,8 +78,8 @@ function render(d) {
     ${o.status === 'new' && o.payMethod !== 'later' ? payBlock(d) : ''}
     ${o.status === 'expired' ? `<div class="card stack"><h2>This order expired</h2><p>It was not paid in time.</p>
       <button class="full" data-act="${d.auto ? 'check' : 'claim'}">I already paid</button><a class="btn full" href="/s/${esc(shop.slug)}">Order again</a></div>` : ''}
-    <div class="card"><table>${o.lines.map(l => `<tr><td style="width:58px">${draw(l.name, l.category)}</td><td>${lineText(l)}${l.note ? `<br><span class="soft pre">“${esc(l.note)}”</span>` : ''}</td><td class="r num">${money(l.price * l.qty)}</td></tr>`).join('')}
-      <tr><td colspan="2"><b>Total</b></td><td class="r num"><b>${money(o.total)}</b></td></tr></table></div>
+    <div class="card"><table>${o.lines.map(l => `<tr>${art ? `<td style="width:58px">${draw(l.name, l.category)}</td>` : ''}<td>${lineText(l)}${l.note ? `<br><span class="soft pre">“${esc(l.note)}”</span>` : ''}</td><td class="r num">${money(l.price * l.qty)}</td></tr>`).join('')}
+      <tr><td colspan="${art ? 2 : 1}"><b>Total</b></td><td class="r num"><b>${money(o.total)}</b></td></tr></table></div>
     <div class="row">
       ${paid ? `<a class="btn grow" href="/bill/${pid}">View bill</a>` : ''}
       <a class="btn grow" href="/s/${esc(shop.slug)}">Menu</a>

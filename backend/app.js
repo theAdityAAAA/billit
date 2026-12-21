@@ -155,6 +155,9 @@ function adminPassword() {
 // The kind of shop sets how long an order usually takes. The shop can change it.
 // [name, usual minutes, how customers pay at first]. Places where people sit and eat start with "customer chooses".
 const KINDS = { bakery: ['Bakery or cake shop', 5, 'now'], sweets: ['Sweet shop', 5, 'now'], cafe: ['Café or tea stall', 10, 'both'], restaurant: ['Restaurant or hotel', 20, 'both'], fastfood: ['Fast food or snacks', 10, 'both'], other: ['Other', 10, 'now'] };
+const LOOKS = ['bright', 'classic'];
+const lookOf = v => (LOOKS.includes(v) ? v : fail(400, 'Choose how your menu looks'));
+const logoOf = s => (s.logo ? `/uploads/${s.logo}` : '');
 const PAY_MODES = ['now', 'later', 'both'], GST_MODES = ['none', 'included', 'extra'], GST_RATES = [5, 12, 18];
 const canNow = s => s.pay_mode !== 'later' && canPay(s), canLater = s => s.pay_mode !== 'now';
 // GST on an order, worked out once when it is placed. "extra" is added on top, "included" is already inside the prices.
@@ -171,14 +174,14 @@ const canPay = s => !!(s.gateway_key || s.upi_id);
 const ownerShop = s => ({
   name: s.name, ownerName: s.owner_name, phone: s.phone, slug: s.slug, address: s.address, upiId: s.upi_id, upiName: s.upi_name,
   gstin: s.gstin, fssai: s.fssai, opens: s.opens, closes: s.closes, paused: !!s.paused, blocked: !!s.blocked, kind: s.shop_type, prepMin: s.prep_min,
-  payMode: s.pay_mode, tables: s.table_count, gstMode: s.gst_mode, gstRate: s.gst_rate,
+  payMode: s.pay_mode, tables: s.table_count, gstMode: s.gst_mode, gstRate: s.gst_rate, look: s.look, logo: logoOf(s),
   gateway: s.gateway_key ? { key: s.gateway_key, test: isTest(s), error: !!s.gateway_error } : null,
 });
 const isOpen = s => { const t = istTime(Date.now()); return t >= s.opens && t < s.closes; };
 const publicShop = (s, locked) => ({
   name: s.name, slug: s.slug, address: s.address, phone: s.phone, opens: s.opens, closes: s.closes,
-  open: isOpen(s), paused: !!s.paused || !!s.blocked || !!locked, upi: canPay(s), prepMin: s.prep_min,
-  payMode: s.pay_mode, tables: s.table_count, gst: { mode: s.gst_mode, rate: s.gst_rate },
+  open: isOpen(s), paused: !!s.paused || !!s.blocked || !!locked, upi: canPay(s), prepMin: s.prep_min, kind: s.shop_type,
+  payMode: s.pay_mode, tables: s.table_count, gst: { mode: s.gst_mode, rate: s.gst_rate }, look: s.look, logo: logoOf(s),
 });
 const itemOut = i => ({
   id: i.id, category: i.category, name: i.name, description: i.description, diet: i.diet, variants: JSON.parse(i.variants),
@@ -582,6 +585,42 @@ on('PUT', '/api/shop', async ctx => {
     b.kind === undefined ? s.shop_type : kindOf(b.kind), b.prepMin === undefined ? s.prep_min : minutesOf(b.prepMin), s.id);
   if (b.payMode !== undefined) await savePayments(s, b);
   if (upi !== s.upi_id) await log('owner', s.id, 'upi_changed', `${s.upi_id || '(none)'} → ${upi || '(none)'}`);
+  return OK;
+});
+// The shop's logo, shown at the top of its menu and bill. PNG keeps a see-through background. Huge images are refused,
+// since a phone opening the menu would have to unpack them.
+function logoFile(data) {
+  const m = /^data:image\/(png|jpeg);base64,/.exec(String(data || '')), buf = m && Buffer.from(String(data).slice(m[0].length), 'base64');
+  if (!buf || buf.length < 100 || buf.length > 300_000) fail(400, 'Use a PNG or JPG logo under 300 KB');
+  if (m[1] === 'png') {
+    const ok = buf.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) && buf.toString('latin1', 12, 16) === 'IHDR';
+    const w = ok && buf.readUInt32BE(16), h = ok && buf.readUInt32BE(20);
+    if (!ok || !w || !h || w > 2000 || h > 2000) fail(400, 'That logo could not be used. Try a PNG or JPG up to 2000 pixels wide.');
+    return { buf, file: rand(12) + '.png' };
+  }
+  return { buf: jpeg(data, 300_000), file: rand(12) + '.jpg' };
+}
+on('PUT', '/api/shop/look', async ctx => {
+  const s = await owner(ctx);
+  await run('UPDATE shops SET look=? WHERE id=?', lookOf(ctx.body.look), s.id);
+  return OK;
+});
+on('POST', '/api/shop/logo', async ctx => {
+  const s = await openOwner(ctx), { buf, file } = logoFile(ctx.body.data);
+  await limit('photo:' + s.id, 300, DAY, 'You have added many photos today. Please continue tomorrow.');
+  await tx(async () => {
+    await run('INSERT INTO photos VALUES (?,?)', file, buf);
+    await run('UPDATE shops SET logo=? WHERE id=?', file, s.id);
+    if (s.logo) await run('DELETE FROM photos WHERE id=?', s.logo);
+  });
+  return { logo: `/uploads/${file}` };
+}, 450_000);
+on('DELETE', '/api/shop/logo', async ctx => {
+  const s = await owner(ctx);
+  await tx(async () => {
+    await run("UPDATE shops SET logo='' WHERE id=?", s.id);
+    if (s.logo) await run('DELETE FROM photos WHERE id=?', s.logo);
+  });
   return OK;
 });
 
@@ -1005,9 +1044,10 @@ on('GET', '/api/board/:slug', async ctx => {
   shareBriefly(ctx);
   return { name: s.name, preparing: tokens(false), ready: tokens(true) };
 });
-on('GET', '/uploads/:id.jpg', async ctx => {
-  const p = (await get('SELECT data FROM photos WHERE id=?', ctx.params.id + '.jpg')) || fail(404, 'Not found');
-  ctx.res.setHeader('Content-Type', 'image/jpeg');
+on('GET', '/uploads/:id.:ext', async ctx => {
+  const type = { jpg: 'image/jpeg', png: 'image/png' }[ctx.params.ext] || fail(404, 'Not found');
+  const p = (await get('SELECT data FROM photos WHERE id=?', `${ctx.params.id}.${ctx.params.ext}`)) || fail(404, 'Not found');
+  ctx.res.setHeader('Content-Type', type);
   ctx.res.setHeader('Cache-Control', 'public, max-age=31536000, s-maxage=31536000, immutable');
   ctx.res.end(Buffer.from(p.data));
 });

@@ -167,7 +167,7 @@ function orderCard(o) {
     ${o.pickupAt ? `<p><span class="tag warn">Pickup ${when(o.pickupAt)}</span></p>` : ''}
     <ul class="lines">${o.lines.map(l => `<li>${lineText(l)}${l.note ? `<em>“${esc(l.note)}”</em>` : ''}</li>`).join('')}</ul>
     <p class="row"><b class="num">${money(o.total)}</b> <span class="tag ${onBill ? 'warn' : ''}">${onBill ? 'Pay later' : o.payMethod === 'upi' ? 'UPI' : 'Cash'}</span>${o.billId && !onBill ? '<span class="tag">Bill paid</span>' : ''}
-      ${done ? `<span class="tag ${done[1]}">${done[0]}</span>` : ''}${o.verified && o.status !== 'refunded' ? '<span class="tag ok">Payment confirmed</span>' : ''}${o.status === 'new' && o.claimed && !o.verified ? '<span class="tag warn">Customer says paid</span>' : ''}</p>
+      ${done ? `<span class="tag ${done[1]}">${done[0]}</span>` : ''}${o.verified && o.status !== 'refunded' ? '<span class="tag ok">Payment confirmed</span>' : ''}${o.status === 'new' && o.claimed && !o.verified && o.payMethod !== 'later' ? '<span class="tag warn">Customer says paid</span>' : ''}</p>
     ${onBill && o.status === 'new' ? `<p class="soft">${billOf?.orders > 1 ? `More food for ${o.table ? `Table ${o.table}` : 'an open bill'} from another phone. Check it is someone at that table, then accept.` : `A new bill${o.table ? ` for Table ${o.table}` : ''}. Check that this customer is in your shop, then accept.`}</p>` : ''}
     ${o.status === 'new' && o.claimed && !o.verified && !onBill ? `<p class="soft">Check your own UPI app for ${money(o.total)}${o.utr ? `, reference ending ${esc(o.utr)}` : ''}. Do not rely on a screenshot.</p>` : ''}
     ${timing && !advance ? `<div class="timer"><span class="soft">Ready in</span><b class="num" data-until="${o.readyAt}">${mmss(left(o.readyAt))}</b></div>
@@ -238,7 +238,7 @@ const priceText = vs => {
   return lo === hi ? money(lo) : `${money(lo)}–${money(hi)}`;
 };
 function drawMenu() {
-  const old = $('.board'), keep = old && { x: old.scrollLeft, y: scrollY };
+  const old = $('.mboard'), keep = old && { x: old.scrollLeft, y: scrollY };
   const cats = menuCats = [...new Set(menu.map(i => i.category))], off = menu.filter(i => !i.available).length;
   const row = i => `<li class="mrow ${i.available ? '' : 'out'}" data-find="${esc(`${i.name} ${i.category}`.toLowerCase())}">
       <label class="sw"><input type="checkbox" data-avail="${i.id}" aria-label="${esc(i.name)} available" ${i.available ? 'checked' : ''}></label>
@@ -248,7 +248,7 @@ function drawMenu() {
         <span class="num">${priceText(i.variants)}${i.variants.length > 1 ? `<small class="soft">${i.variants.length} sizes</small>` : ''}</span></button></li>`;
   const col = (c, n) => {
     const list = menu.filter(i => i.category === c), allOff = list.every(i => !i.available);
-    return `<section class="col" data-col="${n}"><header><h2>${esc(c)}</h2><span class="soft">${list.length}</span></header>
+    return `<section class="mcol" data-col="${n}"><header><h2>${esc(c)}</h2><span class="soft">${list.length}</span></header>
       <div class="colbar"><button class="plain" data-cat="${n}" data-catact="add">+ Add</button><button class="plain" data-cat="${n}" data-catact="rename">Rename</button>
         <button class="plain" data-cat="${n}" data-catact="${allOff ? 'on' : 'off'}">${allOff ? 'Turn all on' : 'All sold out'}</button></div>
       <ul>${list.map(row).join('')}</ul></section>`;
@@ -258,16 +258,16 @@ function drawMenu() {
     ${menu.length ? `<input type="search" id="find" placeholder="Find an item" aria-label="Find an item" maxlength="60" value="${esc(menuFind)}">
       ${cats.length > 1 ? `<nav class="cats jump" aria-label="Go to a category">${cats.map((c, n) => `<button data-jump="${n}">${esc(c)}</button>`).join('')}</nav>` : ''}
       <p class="soft" id="nofind" hidden>No item matches. Check the spelling, or add it with Add item.</p>
-      <div class="board">${cats.map(col).join('')}<button class="col newcol" data-act="newcat">+ New category</button></div>`
+      <div class="mboard">${cats.map(col).join('')}<button class="mcol newcol" data-act="newcat">+ New category</button></div>`
     : '<p class="card">Add your whole menu from a photo or a list, or add items one by one. Then open the QR code tab.</p>'}</div>`;
   const find = $('#find');
   if (find) { find.oninput = () => { menuFind = find.value; findItems(); }; findItems(); }
-  if (keep) { $('.board') && ($('.board').scrollLeft = keep.x); scrollTo(0, keep.y); }
+  if (keep) { $('.mboard') && ($('.mboard').scrollLeft = keep.x); scrollTo(0, keep.y); }
 }
 function findItems() {
   const q = menuFind.trim().toLowerCase();
   let any = false;
-  for (const c of document.querySelectorAll('.col[data-col]')) {
+  for (const c of document.querySelectorAll('.mcol[data-col]')) {
     let shown = 0;
     for (const r of c.querySelectorAll('.mrow')) { r.hidden = !!q && !r.dataset.find.includes(q); shown += !r.hidden; }
     c.hidden = !shown;
@@ -437,7 +437,7 @@ function drawQr() {
     ${temporary ? '<p class="note warn noprint"><b>Test QR only. Do not print this one.</b> Billit is running on a temporary address, so this QR will stop working. Print it after Billit has its permanent web address.</p>' : ''}
     ${shop.upiId || shop.gateway || shop.payMode !== 'now' ? '' : '<p class="note noprint">You have not added a UPI ID, so customers cannot order yet. Add it in the Shop tab.</p>'}
     ${shop.tables ? '<p class="note noprint">One QR for the whole shop. Put a copy on each table, and write the table number on every table. Customers type that number when they order.</p>' : ''}
-    <div class="poster"><div><h2>${esc(shop.name)}</h2><p class="scan">SCAN TO ORDER</p><img class="code" src="/api/qr" alt="QR code for your menu">
+    <div class="poster ${shop.look === 'classic' ? 'classic' : ''}"><div><h2>${shop.logo ? `<img class="plogo" src="${esc(shop.logo)}" alt="${esc(shop.name)}">` : esc(shop.name)}</h2><p class="scan">SCAN TO ORDER</p><img class="code" src="/api/qr" alt="QR code for your menu">
       <p class="how">Open your phone camera and point it here</p><p>${shop.payMode === 'now' ? 'Choose your food and pay by UPI.' : shop.payMode === 'later' ? 'Choose your food. Pay when you are done.' : 'Choose your food. Pay now or at the end.'} No app needed.</p><p class="by">Ordering by <img class="logo" src="/logo.svg" alt="Billit"></p></div></div>
     <div class="row noprint"><button class="primary grow" data-act="print">Print</button><a class="btn grow" href="${esc(links.shopUrl)}" target="_blank">Open customer page</a></div>
     <div class="card noprint"><h3>Token screen</h3><p class="soft">Open this on a TV or spare phone so customers can see which orders are ready.</p><p class="pre"><a href="${esc(links.boardUrl)}" target="_blank">${esc(links.boardUrl)}</a></p></div></div>`;
@@ -483,6 +483,25 @@ const gatewayCard = s => `<form id="gateway" class="card stack"><h2>Automatic pa
     <label>Key Secret<input name="keySecret" type="password" required maxlength="100" autocomplete="off"></label>
     <label>Your Billit password<input name="password" type="password" required autocomplete="current-password"></label>
     <p class="error" role="alert" hidden></p><button class="primary">Connect Razorpay</button>`}</form>`;
+// How customers see the menu: the bright Billit look, or classic cream and gold. Either can show the shop's own logo.
+const lookCard = s => `<form id="look" class="card stack"><h2>How your menu looks</h2>
+    <div class="choice">${[['bright', 'Bright', 'Colourful, with drawings of the food'], ['classic', 'Classic', 'Cream and gold, a list like a printed menu']].map(([k, t, d]) => `<label><input type="radio" name="look" value="${k}" ${s.look === k ? 'checked' : ''}><span><b>${t}</b><br><small>${d}</small></span></label>`).join('')}</div>
+    <div class="row">${s.logo ? `<img class="shoplogo" src="${esc(s.logo)}" alt="Your logo">` : '<p class="soft grow">No logo. Customers see your shop name.</p>'}
+      <label class="btn">${s.logo ? 'Change logo' : 'Add logo'}<input type="file" name="logo" accept="image/png,image/jpeg" hidden></label>${s.logo ? '<button type="button" class="plain danger" data-act="nologo">Remove logo</button>' : ''}</div>
+    <p class="soft">A PNG with a see-through background looks best.</p>
+    <p class="error" role="alert" hidden></p><div class="row"><button class="primary grow">Save look</button><a class="btn grow" href="${esc(links.shopUrl)}" target="_blank">See my menu</a></div></form>`;
+async function logoData(file) {
+  let img;
+  try { img = await createImageBitmap(file); } catch { throw new Error('That logo could not be opened. Try a PNG or JPG.'); }
+  const png = file.type === 'image/png', k = Math.min(1, 600 / Math.max(img.width, img.height)), c = document.createElement('canvas');
+  c.width = Math.max(1, Math.round(img.width * k));
+  c.height = Math.max(1, Math.round(img.height * k));
+  const g = c.getContext('2d');
+  if (!png) { g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); }
+  g.drawImage(img, 0, 0, c.width, c.height);
+  return c.toDataURL(png ? 'image/png' : 'image/jpeg', 0.88);
+}
+
 function drawShop() {
   const s = shop;
   $('#main').innerHTML = `<div class="stack"><div class="card row between"><div><h2>Your Billit plan</h2><p>${plan.locked ? 'Ended on' : plan.free ? 'Free until' : 'Paid until'} <b>${planDay()}</b>. Then ${money(plan.price)} a month.</p></div><a class="btn" href="/plan">See plan</a></div><h1>Shop details</h1><form id="details" class="card stack">
@@ -504,11 +523,20 @@ function drawShop() {
       <label>GSTIN <small>(needed for GST, printed on bills)</small><input name="gstin" maxlength="20" value="${esc(s.gstin)}"></label>
       <label>FSSAI licence number <small>(optional, printed on bills)</small><input name="fssai" maxlength="20" value="${esc(s.fssai)}"></label>
       <p class="error" role="alert" hidden></p><button class="primary">Save</button></form>
+    ${lookCard(s)}
     ${alertCard()}
     ${gatewayCard(s)}
     <form id="pw" class="card stack"><h2>Change password</h2><label>Current password<input type="password" name="current" required autocomplete="current-password"></label>
       <label>New password<input type="password" name="next" required minlength="8" autocomplete="new-password"></label><p class="error" role="alert" hidden></p><button class="primary">Change password</button></form>
     <button data-act="logout">Log out</button></div>`;
+  const lf = $('#look');
+  lf.logo.onchange = async () => {
+    const file = lf.logo.files[0];
+    if (!file) return;
+    try { await api('POST', '/api/shop/logo', { data: await logoData(file) }, 60000); await reload(); drawShop(); toast('Logo saved'); }
+    catch (e) { const err = $('.error', lf); err.textContent = e.message; err.hidden = false; }
+  };
+  submit(lf, async () => { await api('PUT', '/api/shop/look', { look: lf.look.value }); await reload(); drawShop(); toast('Saved. Open your menu to see it.'); });
   const f = $('#details');
   f.upiId.oninput = () => { $('#confirm').hidden = f.upiId.value.trim() === s.upiId; };
   f.kind.onchange = f.payMode.onchange = f.tables.oninput = () => { $('#tabletip').hidden = !needTables(f.kind.value, f.payMode.value, Number(f.tables.value)); };
@@ -593,6 +621,7 @@ document.addEventListener('click', async e => {
     else if (d.act === 'alertoff') { await alerts.turnOff(); localStorage.setItem(LATER, 1); redrawAlerts(); toast('Alerts are off on this phone'); }
     else if (d.act === 'alerttest') { b.disabled = true; try { await api('POST', '/api/alerts/test', {}); toast('Test alert sent'); } finally { b.disabled = false; } }
     else if (d.act === 'alertlater') { localStorage.setItem(LATER, 1); redrawAlerts(); toast('You can turn on alerts in the Shop tab'); }
+    else if (d.act === 'nologo') { if (confirm('Remove your logo?')) { await api('DELETE', '/api/shop/logo', {}); await reload(); drawShop(); toast('Logo removed'); } }
     else if (d.act === 'logout') { await api('POST', '/api/logout', {}); location.href = '/'; }
   } catch (e2) { toast(e2.message); }
 });

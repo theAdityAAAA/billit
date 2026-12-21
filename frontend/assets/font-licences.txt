@@ -1,4 +1,6 @@
-Yatra One and Mukta are used on the customer pages.
+Yatra One and Mukta are used on the customer pages. Playfair Display is used by shops that choose the classic look.
+
+Copyright 2017 The Playfair Display Project Authors (https://github.com/clauseggers/Playfair-Display).
 
 Copyright 2014 The Yatra Project Authors.
 
