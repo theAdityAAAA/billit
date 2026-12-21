@@ -58,10 +58,48 @@ test('a full order from scan to pickup', async () => {
   assert.equal(o.order.total, 12000);
   assert.match(o.upi.link, /^upi:\/\/pay\?pa=test@okaxis&pn=Ravi%20K&am=120\.00&cu=INR&tn=Order%20\d+$/);
   assert.equal(o.order.phone, undefined);
-  for (const [a, b] of [['new', 'paid'], ['paid', 'preparing'], ['preparing', 'ready']]) assert.equal((await move(pid, a, b)).status, 200);
-  assert.ok((await anyone.go('GET', '/api/board/' + slug)).data.ready.includes(o.order.token));
-  await move(pid, 'ready', 'collected');
-  assert.equal((await look(pid)).order.status, 'collected');
+  const board = async () => (await anyone.go('GET', '/api/board/' + slug)).data, t = o.order.token;
+  const list = async () => (await owner.go('GET', '/api/orders')).data, inList = (l, k) => l[k].some(x => x.pid === pid);
+  assert.equal((await move(pid, 'new', 'paid')).status, 200);
+  // Paying starts the shop's usual time, here 10 minutes.
+  o = await look(pid);
+  assert.ok(Math.abs(o.readyIn - 10 * 60e3) < 5000, String(o.readyIn));
+  assert.ok((await board()).preparing.includes(t));
+  assert.ok(inList(await list(), 'active'));
+  // +5 min, and nothing else can be added
+  const time = body => owner.go('POST', `/api/orders/${pid}/time`, body);
+  assert.equal((await time({ minutes: 5 })).status, 200);
+  assert.ok(Math.abs((await look(pid)).readyIn - 15 * 60e3) < 5000);
+  for (const minutes of [0, -5, 61, 2.5, '5']) assert.equal((await time({ minutes })).status, 400);
+  assert.equal((await other.go('POST', `/api/orders/${pid}/time`, { minutes: 5 })).status, 404);
+  // Ready now: it leaves the queue, goes to Finished, and shows as ready on the board and the customer's page.
+  assert.equal((await time({ done: true })).status, 200);
+  assert.equal((await look(pid)).readyIn, 0);
+  let l = await list();
+  assert.ok(!inList(l, 'active') && inList(l, 'done'));
+  assert.ok((await board()).ready.includes(t) && !(await board()).preparing.includes(t));
+  // 15 minutes later it leaves the board too. It still counts as a sale and can be refunded.
+  await db.run('UPDATE orders SET ready_at=ready_at-960000 WHERE pid=?', pid);
+  assert.ok(!(await board()).ready.includes(t));
+  assert.equal((await owner.go('GET', '/api/reports')).data.orders >= 1, true);
+  // Brought back for 5 minutes
+  assert.equal((await time({ minutes: 5 })).status, 200);
+  assert.ok(inList(await list(), 'active'));
+  assert.equal((await move(pid, 'paid', 'refunded')).status, 200);
+  assert.equal((await time({ minutes: 5 })).status, 409);
+});
+
+test('the shop type sets the usual time, and the shop can change it', async () => {
+  const shop = async who => (await who.go('GET', '/api/me')).data.shop;
+  const fresh = { go: client() }, reg = { name: 'Dhaba', ownerName: 'Om', password: 'secret-pass', upiId: 'om@okaxis' };
+  assert.equal((await fresh.go('POST', '/api/register', { ...reg, phone: '9876500077', kind: 'pizza' })).status, 400);
+  assert.equal((await fresh.go('POST', '/api/register', { ...reg, phone: '9876500077', kind: 'restaurant' })).status, 200);
+  assert.deepEqual([(await shop(fresh)).kind, (await shop(fresh)).prepMin], ['restaurant', 20]);
+  const s = await shop(fresh), base = { name: s.name, opens: s.opens, closes: s.closes, upiId: s.upiId };
+  for (const prepMin of [0, 241, 1.5, 'x']) assert.equal((await fresh.go('PUT', '/api/shop', { ...base, prepMin })).status, 400);
+  assert.equal((await fresh.go('PUT', '/api/shop', { ...base, kind: 'cafe', prepMin: 7 })).status, 200);
+  assert.deepEqual([(await shop(fresh)).kind, (await shop(fresh)).prepMin], ['cafe', 7]);
+  assert.equal((await anyone.go('GET', '/api/s/' + s.slug)).data.shop.prepMin, 7);
 });
 
 test('double tap creates one order', async () => {

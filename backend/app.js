@@ -152,18 +152,33 @@ function adminPassword() {
   return fs.readFileSync(f, 'utf8').trim();
 }
 
+// The kind of shop sets how long an order usually takes. The shop can change it.
+// [name, usual minutes, how customers pay at first]. Places where people sit and eat start with "customer chooses".
+const KINDS = { bakery: ['Bakery or cake shop', 5, 'now'], sweets: ['Sweet shop', 5, 'now'], cafe: ['Café or tea stall', 10, 'both'], restaurant: ['Restaurant or hotel', 20, 'both'], fastfood: ['Fast food or snacks', 10, 'both'], other: ['Other', 10, 'now'] };
+const PAY_MODES = ['now', 'later', 'both'], GST_MODES = ['none', 'included', 'extra'], GST_RATES = [5, 12, 18];
+const canNow = s => s.pay_mode !== 'later' && canPay(s), canLater = s => s.pay_mode !== 'now';
+// GST on an order, worked out once when it is placed. "extra" is added on top, "included" is already inside the prices.
+const taxOf = (s, sub) => (s.gst_mode === 'extra' ? Math.round(sub * s.gst_rate / 100) : s.gst_mode === 'included' ? sub - Math.round(sub * 100 / (100 + s.gst_rate)) : 0);
+const gstOf = s => (s.gst_mode === 'none' ? '' : `${s.gst_mode}:${s.gst_rate}`);
+const kindOf = v => (Object.hasOwn(KINDS, v) ? v : fail(400, 'Choose what kind of shop it is'));
+const minutesOf = v => { const n = Number(v); return Number.isInteger(n) && n >= 1 && n <= 240 ? n : fail(400, 'Usual time must be 1 to 240 minutes'); };
+// When a paid order will be ready: its pickup time if it has one, otherwise after the shop's usual time.
+const readyAfterPay = (o, s, now) => o.pickup_at ?? now + s.prep_min * MIN;
+
 // ---------- what each side is allowed to see ----------
 const isTest = s => s.gateway_key.startsWith('rzp_test_');
 const canPay = s => !!(s.gateway_key || s.upi_id);
 const ownerShop = s => ({
   name: s.name, ownerName: s.owner_name, phone: s.phone, slug: s.slug, address: s.address, upiId: s.upi_id, upiName: s.upi_name,
-  gstin: s.gstin, fssai: s.fssai, opens: s.opens, closes: s.closes, paused: !!s.paused, blocked: !!s.blocked,
+  gstin: s.gstin, fssai: s.fssai, opens: s.opens, closes: s.closes, paused: !!s.paused, blocked: !!s.blocked, kind: s.shop_type, prepMin: s.prep_min,
+  payMode: s.pay_mode, tables: s.table_count, gstMode: s.gst_mode, gstRate: s.gst_rate,
   gateway: s.gateway_key ? { key: s.gateway_key, test: isTest(s), error: !!s.gateway_error } : null,
 });
 const isOpen = s => { const t = istTime(Date.now()); return t >= s.opens && t < s.closes; };
 const publicShop = (s, locked) => ({
   name: s.name, slug: s.slug, address: s.address, phone: s.phone, opens: s.opens, closes: s.closes,
-  open: isOpen(s), paused: !!s.paused || !!s.blocked || !!locked, upi: canPay(s),
+  open: isOpen(s), paused: !!s.paused || !!s.blocked || !!locked, upi: canPay(s), prepMin: s.prep_min,
+  payMode: s.pay_mode, tables: s.table_count, gst: { mode: s.gst_mode, rate: s.gst_rate },
 });
 const itemOut = i => ({
   id: i.id, category: i.category, name: i.name, description: i.description, diet: i.diet, variants: JSON.parse(i.variants),
@@ -171,7 +186,7 @@ const itemOut = i => ({
 });
 const orderOut = o => ({
   pid: o.pid, token: o.token, name: o.name, phone: o.phone, lines: JSON.parse(o.lines), total: o.total, payMethod: o.pay_method,
-  status: o.status, pickupAt: o.pickup_at, utr: o.utr, claimed: !!o.claimed_at, paidAt: o.paid_at, seen: !!o.seen, verified: !!o.gateway_payment,
+  status: o.status, pickupAt: o.pickup_at, utr: o.utr, claimed: !!o.claimed_at, paidAt: o.paid_at, readyAt: o.ready_at, table: o.table_no, billId: o.bill_id, tax: o.tax, gst: o.gst, seen: !!o.seen, verified: !!o.gateway_payment,
   createdAt: o.created_at, updatedAt: o.updated_at,
 });
 const menuOf = async shopId => (await all('SELECT * FROM items WHERE shop_id=? AND deleted=0 ORDER BY id', shopId)).map(itemOut);
@@ -255,8 +270,8 @@ async function settle(o, s) {
   if (!payment) return false;
   const now = Date.now();
   // Also when the order had expired or was cancelled: the money has arrived, so the shop must see it. Only once, so staff can still undo.
-  const done = await get(`UPDATE orders SET status='paid', paid_at=?, claimed_at=COALESCE(claimed_at, ?), seen=0, gateway_payment=?, updated_at=?
-    WHERE id=? AND gateway_payment='' AND status IN ('new','expired','cancelled') RETURNING id`, now, now, payment, now, o.id);
+  const done = await get(`UPDATE orders SET status='paid', paid_at=?, claimed_at=COALESCE(claimed_at, ?), seen=0, gateway_payment=?, updated_at=?, ready_at=COALESCE(pickup_at, ?)
+    WHERE id=? AND gateway_payment='' AND status IN ('new','expired','cancelled') RETURNING id`, now, now, payment, now, now + s.prep_min * MIN, o.id);
   if (done) await push.alertShop(s.id);
   return !!done;
 }
@@ -280,10 +295,10 @@ async function checkPending(s) {
 
 // Which status changes staff can make. The backward ones are for Undo.
 const NEXT = {
-  new: ['paid', 'cancelled'], expired: ['paid'], cancelled: ['paid', 'new'],
-  paid: ['preparing', 'ready', 'new', 'refunded'], preparing: ['ready', 'paid', 'refunded'],
-  ready: ['collected', 'preparing', 'paid', 'not_collected', 'refunded'], collected: ['ready', 'refunded'],
-  not_collected: ['ready', 'collected', 'refunded'], refunded: ['paid'],
+  new: ['paid', 'cancelled', 'open'], expired: ['paid'], cancelled: ['paid', 'new', 'open'],
+  paid: ['new', 'refunded'], refunded: ['paid'],
+  open: ['new', 'cancelled'],      // part of a bill that is paid at the end
+  collected: ['refunded'], not_collected: ['refunded'],      // only in orders from before the timer
 };
 const SALE = `('paid','preparing','ready','collected','not_collected')`;
 
@@ -328,7 +343,7 @@ async function placeOrder(ctx, shop) {
 
   // Same key means a double tap, or a retry after a bad connection: return the first order.
   const clientKey = str(b.clientKey, 60, 'Order key');
-  const existing = () => get('SELECT pid, token FROM orders WHERE shop_id=? AND client_key=?', shop.id, clientKey);
+  const existing = () => get('SELECT o.pid, o.token, b.pid AS bill FROM orders o LEFT JOIN bills b ON b.id=o.bill_id WHERE o.shop_id=? AND o.client_key=?', shop.id, clientKey);
   const dup = await existing();
   if (dup) return dup;
 
@@ -337,30 +352,42 @@ async function placeOrder(ctx, shop) {
   if (shop.paused && !staff) fail(409, 'The shop has paused new orders. Please try again in a little while.', { menuChanged: true });
   if (!staff && !isOpen(shop)) fail(409, 'The shop is closed right now, so it is not taking orders.', { menuChanged: true });
   const name = str(b.name, 40, 'Name');
-  // Customers pay by UPI before the shop sees the order. Only staff can enter cash sales.
-  const payMethod = staff && b.payMethod === 'cash' ? 'cash' : 'upi';
-  if (!staff && !canPay(shop)) fail(409, 'This shop is not taking online orders yet. Please order at the counter.');
+  // Customers pay by UPI before the shop sees the order, or, if the shop allows it, pay later on one bill. Only staff can enter cash sales.
+  const later = staff ? b.payMethod === 'later' : b.pay === 'later' || (b.pay === undefined && !canNow(shop) && canLater(shop));
+  const payMethod = later ? 'later' : staff && b.payMethod === 'cash' ? 'cash' : 'upi';
+  if (!staff && later && !canLater(shop)) fail(409, 'This shop takes payment when you order. Please pay now.', { menuChanged: true });
+  if (!staff && !later && !canNow(shop)) fail(409, canLater(shop) ? 'Please choose pay at the counter.' : 'This shop is not taking online orders yet. Please order at the counter.', { menuChanged: true });
   if (!Array.isArray(b.items) || !b.items.length || b.items.length > 40) fail(400, 'Your cart is empty');
+  const table = b.table === undefined || b.table === null || b.table === '' ? null : Number(b.table);
+  if (table !== null && !(Number.isInteger(table) && table >= 1 && table <= shop.table_count)) fail(400, 'That table number is not in this shop', { menuChanged: true });
 
-  // Prices always come from our menu, never from the customer's browser.
+  // Prices always come from our menu, never from the customer's browser. Staff can also add any item with their own price.
   const menu = new Map((await all('SELECT * FROM items WHERE shop_id=?', shop.id)).map(i => [i.id, i]));
-  let total = 0, lead = 0;
+  let sub = 0, lead = 0;
   const lines = b.items.map(l => {
+    const qty = Number(l?.qty);
+    if (!Number.isInteger(qty) || qty < 1 || qty > 50) fail(400, 'Quantity must be 1 to 50');
+    if (staff && l.custom) {
+      const price = Number(l.price);
+      if (!Number.isInteger(price) || price < 100 || price > 10_000_000) fail(400, 'Each price must be between ₹1 and ₹1,00,000');
+      sub += price * qty;
+      return { id: 0, name: str(l.name, 60, 'Item name'), category: 'Other', variant: '', price, qty, note: '' };
+    }
     const row = menu.get(Number(l?.id)), item = row && itemOut(row);
     const v = item?.variants.find(x => x.label === (l.variant ?? ''));
     if (!v || row.deleted || !item.available) fail(409, `${item?.name || 'An item'} is no longer available. Please check your cart.`, { menuChanged: true });
-    const qty = Number(l.qty);
-    if (!Number.isInteger(qty) || qty < 1 || qty > 50) fail(400, 'Quantity must be 1 to 50');
-    total += v.price * qty;
+    sub += v.price * qty;
     lead = Math.max(lead, item.leadHours);
     return { id: item.id, name: item.name, category: item.category, variant: v.label, price: v.price, qty, note: item.allowNote ? str(l.note, 150, 'Note', false) : '' };
   });
+  const tax = taxOf(shop, sub), total = sub + (shop.gst_mode === 'extra' ? tax : 0);
   if (b.expectedTotal !== total) fail(409, 'A price has changed. Please check your cart and try again.', { menuChanged: true });
+  if (later && lead && !staff) fail(409, 'Items that need notice, like cakes, must be paid when you order.');
 
   // Customers are never asked for a time. Staff can book an order for another day.
   let pickupAt = null;
   if (!staff) pickupAt = lead ? readyTime(shop, lead, now) : null;
-  else if (b.pickupAt) {
+  else if (b.pickupAt && !later) {
     pickupAt = Math.round(Number(b.pickupAt));
     if (!Number.isFinite(pickupAt) || pickupAt < now - 5 * MIN || pickupAt > now + 60 * DAY) fail(400, 'Choose a pickup time within the next 60 days');
     const t = istTime(pickupAt);
@@ -373,27 +400,54 @@ async function placeOrder(ctx, shop) {
     await limit(`order:${shop.id}:${clientIp(ctx.req)}`, 60, 10 * MIN, 'Too many orders from this network. Please order at the counter.');
   }
 
+  let out;
   try {
-    return await tx(async () => {
+    out = await tx(async () => {
       // Orders for another day get A-numbers that never restart, so they can't clash with that day's tokens.
       // Taking a number also makes other orders for this shop wait, so the checks below can't be raced.
       const advance = pickupAt && istDay(pickupAt) !== istDay(now);
       const token = (advance ? 'A' : '') + await count(shop.id, advance ? 'ADV' : istDay(now)), pid = rand(12);
-      if (!staff) {
-        const open = await get(`SELECT COUNT(*) AS n FROM orders WHERE shop_id=? AND device=? AND status='new' AND client_key<>?`, shop.id, device, clientKey);
+      if (!staff && !later) {
+        const open = await get(`SELECT COUNT(*) AS n FROM orders WHERE shop_id=? AND device=? AND status='new' AND pay_method<>'later' AND client_key<>?`, shop.id, device, clientKey);
         if (open.n >= 3) fail(429, 'You already have 3 unpaid orders. Please pay or cancel one first.');
       }
-      await run(`INSERT INTO orders (pid,client_key,shop_id,token,name,phone,device,lines,total,pay_method,status,pickup_at,paid_at,seen,created_at,updated_at)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-        pid, clientKey, shop.id, token, name, phone, device, JSON.stringify(lines), total, payMethod,
-        staff ? 'paid' : 'new', pickupAt, staff ? now : null, staff ? 1 : 0, now, now);
-      return { pid, token };
+      // Pay later: join the table's open bill, or the bill this phone is adding to, or start one.
+      let bill = null;
+      if (later) {
+        const closed = 'This bill is already closed. Please start a new order.';
+        if (b.bill) {
+          bill = await get('SELECT * FROM bills WHERE pid=? AND shop_id=? FOR UPDATE', String(b.bill), shop.id);
+          if (bill?.status !== 'open') fail(409, closed, { billClosed: true });
+        } else if (table !== null) bill = await get("SELECT * FROM bills WHERE shop_id=? AND table_no=? AND status='open' FOR UPDATE", shop.id, table);
+        if (!bill) {
+          if (!staff) {
+            const mine = await get("SELECT COUNT(*) AS n FROM bills WHERE shop_id=? AND device=? AND status='open' AND accepted=0", shop.id, device);
+            if (mine.n >= 2) fail(429, 'You already have orders waiting for the shop. Please ask a staff member.');
+          }
+          bill = await get(`INSERT INTO bills (pid,shop_id,table_no,name,device,accepted,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?) RETURNING *`,
+            rand(12), shop.id, table, name, device, staff ? 1 : 0, now, now);
+        }
+        if ((await get('SELECT COUNT(*) AS n FROM orders WHERE bill_id=?', bill.id)).n >= 60) fail(409, 'This bill is very long. Please ask the staff to close it and start a new one.');
+        await run('UPDATE bills SET updated_at=? WHERE id=?', now, bill.id);
+      }
+      // A bill's first order waits for staff to accept it, so nobody can order to a table from home. After that, more food from a phone
+      // already on the bill goes straight to the kitchen. Customers type their table number, so a new phone at that table is checked too.
+      const status = staff ? (later ? 'open' : 'paid') : later ? (bill.accepted && b.bill === bill.pid ? 'open' : 'new') : 'new';
+      const cooking = status === 'open' || status === 'paid';
+      await run(`INSERT INTO orders (pid,client_key,shop_id,token,name,phone,device,lines,total,pay_method,status,pickup_at,paid_at,claimed_at,seen,created_at,updated_at,ready_at,bill_id,table_no,tax,gst)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        pid, clientKey, shop.id, token, name, phone, device, JSON.stringify(lines), total, payMethod, status, pickupAt,
+        status === 'paid' ? now : null, later && !staff ? now : null, staff ? 1 : 0, now, now,
+        cooking ? readyAfterPay({ pickup_at: pickupAt }, shop, now) : null, bill?.id ?? null, bill?.table_no ?? table, tax, gstOf(shop));
+      return { pid, token, bill: bill?.pid || null };
     });
   } catch (e) {
     // The same order arrived twice at the same moment. The number it took was given back.
     if (isDuplicate(e)) return (await existing()) || fail(409, 'Please try again');
     throw e;
   }
+  if (later && !staff) await push.alertShop(shop.id);      // nothing to pay first, so the shop hears now
+  return out;
 }
 
 async function reportFor(shop, day, span) {
@@ -460,7 +514,7 @@ const on = (method, pattern, fn, max = SMALL) => routes.push([method, new RegExp
 on('POST', '/api/register', async ctx => {
   const b = ctx.body;
   await limit('reg:' + clientIp(ctx.req), 5, HOUR);
-  const name = str(b.name, 60, 'Shop name'), ownerName = str(b.ownerName, 60, 'Your name');
+  const name = str(b.name, 60, 'Shop name'), ownerName = str(b.ownerName, 60, 'Your name'), kind = b.kind === undefined ? 'other' : kindOf(b.kind);
   const phone = phoneOf(b.phone), upi = upiOf(b.upiId), address = str(b.address, 200, 'Address', false);
   passOf(b.password, phone);
   await limit('reg:all', 200, DAY, 'Too many new shops today. Please try again tomorrow.');
@@ -470,8 +524,8 @@ on('POST', '/api/register', async ctx => {
   const base = name.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'shop';
   let id;
   try {
-    ({ id } = await get('INSERT INTO shops (slug,name,owner_name,phone,pass,address,upi_id,upi_name,created_at) VALUES (?,?,?,?,?,?,?,?,?) RETURNING id',
-      `${base}-${crypto.randomInt(10000, 100000)}`, name, ownerName, phone, pass, address, upi, name, Date.now()));
+    ({ id } = await get('INSERT INTO shops (slug,name,owner_name,phone,pass,address,upi_id,upi_name,shop_type,prep_min,pay_mode,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id',
+      `${base}-${crypto.randomInt(10000, 100000)}`, name, ownerName, phone, pass, address, upi, name, kind, KINDS[kind][1], KINDS[kind][2], Date.now()));
   } catch (e) { throw isDuplicate(e) ? new Fail(409, taken) : e; }
   await log('owner', id, 'registered', name);
   await startSession(ctx, 'owner', id);
@@ -515,9 +569,11 @@ on('PUT', '/api/shop', async ctx => {
     await limit('pw:' + s.id, 10, 15 * MIN);
     if (!await checkPass(b.password, s.pass)) fail(403, 'Enter your password to change the UPI ID');
   }
-  await run('UPDATE shops SET name=?,address=?,gstin=?,fssai=?,opens=?,closes=?,upi_id=?,upi_name=? WHERE id=?',
+  await run('UPDATE shops SET name=?,address=?,gstin=?,fssai=?,opens=?,closes=?,upi_id=?,upi_name=?,shop_type=?,prep_min=? WHERE id=?',
     str(b.name, 60, 'Shop name'), str(b.address, 200, 'Address', false), str(b.gstin, 20, 'GSTIN', false), str(b.fssai, 20, 'FSSAI number', false),
-    opens, closes, upi, str(b.upiName, 60, 'Name on UPI account', false), s.id);
+    opens, closes, upi, str(b.upiName, 60, 'Name on UPI account', false),
+    b.kind === undefined ? s.shop_type : kindOf(b.kind), b.prepMin === undefined ? s.prep_min : minutesOf(b.prepMin), s.id);
+  if (b.payMode !== undefined) await savePayments(s, b);
   if (upi !== s.upi_id) await log('owner', s.id, 'upi_changed', `${s.upi_id || '(none)'} → ${upi || '(none)'}`);
   return OK;
 });
@@ -529,12 +585,13 @@ const sessionOf = ctx => sha(cookie(ctx.req, 'billit_owner'));
 on('GET', '/api/alerts', async ctx => {
   const s = await owner(ctx);
   await keepLogin(ctx);
-  const rows = await all("SELECT * FROM orders WHERE shop_id=? AND seen=0 AND claimed_at IS NOT NULL AND status IN ('new','paid') ORDER BY claimed_at DESC, id DESC LIMIT 100", s.id);
+  const rows = await all("SELECT * FROM orders WHERE shop_id=? AND seen=0 AND claimed_at IS NOT NULL AND status IN ('new','paid','open') ORDER BY claimed_at DESC, id DESC LIMIT 100", s.id);
   if (!rows.length) return { title: 'Billit alerts are on', body: 'New orders will show here like this. None are waiting now.', test: true };
   if (rows.length > 1) return { title: `${rows.length} new orders`, body: rows.slice(0, 8).map(o => '#' + o.token).join(', ') + (rows.length > 8 ? ' and more' : '') };
   const [o] = rows, lines = JSON.parse(o.lines);
   const food = lines.slice(0, 3).map(l => `${l.qty} × ${l.name}${l.variant ? ` (${l.variant})` : ''}`).join(', ') + (lines.length > 3 ? ` and ${lines.length - 3} more` : '');
-  return { title: `New order #${o.token} · ₹${(o.total / 100).toLocaleString('en-IN')}`, body: `${food}\n${o.gateway_payment ? 'Payment confirmed.' : 'Customer says paid. Check your UPI app.'}` };
+  const where = o.table_no ? `Table ${o.table_no} · ` : '';
+  return { title: `${where}New order #${o.token} · ₹${(o.total / 100).toLocaleString('en-IN')}`, body: `${food}\n${o.pay_method === 'later' ? (o.status === 'new' ? 'Pay later. Tap to accept it.' : 'Added to the bill.') : o.gateway_payment ? 'Payment confirmed.' : 'Customer says paid. Check your UPI app.'}` };
 });
 on('POST', '/api/alerts', async ctx => {
   const s = await owner(ctx), { endpoint } = ctx.body;
@@ -552,6 +609,100 @@ on('POST', '/api/alerts/test', async ctx => {
   const s = await owner(ctx);
   await limit('alert:' + s.id, 20, HOUR);
   if (!await push.alertShop(s.id, sessionOf(ctx))) fail(502, 'The test alert could not be sent. Turn alerts off and on again.');
+  return OK;
+});
+
+// ---------- bills that are paid at the end ----------
+async function savePayments(s, b) {
+  if (!PAY_MODES.includes(b.payMode)) fail(400, 'Choose how customers pay');
+  const tables = Number(b.tables ?? s.table_count), rate = Number(b.gstRate ?? s.gst_rate);
+  if (!Number.isInteger(tables) || tables < 0 || tables > 200) fail(400, 'Tables must be 0 to 200');
+  if (!GST_MODES.includes(b.gstMode ?? s.gst_mode) || !GST_RATES.includes(rate)) fail(400, 'Choose a GST setting');
+  if ((b.gstMode ?? s.gst_mode) !== 'none' && !str(b.gstin ?? s.gstin, 20, 'GSTIN', false)) fail(400, 'Add your GSTIN to show GST on bills');
+  await run('UPDATE shops SET pay_mode=?, table_count=?, gst_mode=?, gst_rate=? WHERE id=?', b.payMode, tables, b.gstMode ?? s.gst_mode, rate, s.id);
+}
+// What a bill adds up to, from its orders. Cancelled ones don't count.
+const COUNTED = "status IN ('new','open','paid','preparing','ready','collected','not_collected')";
+async function billsOf(shopId, since) {
+  const rows = await all(`SELECT b.*, COALESCE(SUM(o.total) FILTER (WHERE o.${COUNTED}), 0)::bigint AS total, COUNT(o.id) FILTER (WHERE o.${COUNTED})::int AS orders,
+      COUNT(o.id) FILTER (WHERE o.status='new')::int AS waiting
+    FROM bills b LEFT JOIN orders o ON o.bill_id=b.id WHERE b.shop_id=? AND (b.status='open' OR b.updated_at>?) GROUP BY b.id ORDER BY b.status<>'open', b.table_no NULLS LAST, b.created_at LIMIT 200`, shopId, since);
+  return rows.map(billOut);
+}
+const billOut = b => ({ pid: b.pid, id: b.id, table: b.table_no, name: b.name, status: b.status, total: Number(b.total ?? 0), orders: b.orders, waiting: b.waiting,
+  claimed: !!b.claimed_at, utr: b.utr, payMethod: b.pay_method, paidAt: b.paid_at, createdAt: b.created_at, updatedAt: b.updated_at });
+const myBill = async ctx => {
+  const s = await owner(ctx), bill = await get('SELECT * FROM bills WHERE pid=? AND shop_id=?', ctx.params.pid, s.id);
+  return { s, bill: bill || fail(404, 'Bill not found') };
+};
+// Everything the customer's phone shows: each order on the bill, then the total with GST.
+async function billView(bill, s) {
+  const now = Date.now(), rows = await all('SELECT * FROM orders WHERE bill_id=? ORDER BY id', bill.id);
+  const counted = rows.filter(o => !['cancelled', 'expired', 'refunded'].includes(o.status));
+  const total = counted.reduce((n, o) => n + o.total, 0), tax = counted.reduce((n, o) => n + o.tax, 0);
+  const extra = counted.filter(o => o.gst.startsWith('extra')).reduce((n, o) => n + o.tax, 0);
+  const rates = [...new Set(counted.map(o => o.gst).filter(Boolean))];
+  const payable = bill.status === 'open' && total > 0 && !!s.upi_id && !s.blocked;
+  return {
+    bill: { pid: bill.pid, table: bill.table_no, name: bill.name, status: bill.status, claimed: !!bill.claimed_at, payMethod: bill.pay_method, paidAt: bill.paid_at, createdAt: bill.created_at },
+    orders: rows.map(o => ({ pid: o.pid, token: o.token, name: o.name, status: o.status, lines: JSON.parse(o.lines), total: o.total, createdAt: o.created_at,
+      readyIn: ['paid', 'open'].includes(o.status) && o.ready_at ? Math.max(0, o.ready_at - now) : null })),
+    subtotal: total - extra, tax, total, gst: rates.length === 1 ? { mode: rates[0].split(':')[0], rate: Number(rates[0].split(':')[1]) } : rates.length ? { mode: 'mixed' } : null,
+    shop: { ...publicShop(s), gstin: s.gstin, fssai: s.fssai },
+    upi: payable ? { id: s.upi_id, name: s.upi_name || s.name, link: upiLink(s, { total, token: bill.table_no ? `Table ${bill.table_no}` : bill.name }) } : null,
+  };
+}
+const billByPid = async pid => (await get('SELECT * FROM bills WHERE pid=?', pid)) || fail(404, 'Bill not found');
+on('GET', '/api/b/:pid', async ctx => { const bill = await billByPid(ctx.params.pid); return billView(bill, await shopById(bill.shop_id)); });
+on('GET', '/api/b/:pid/upi', async ctx => {
+  const bill = await billByPid(ctx.params.pid), v = await billView(bill, await shopById(bill.shop_id));
+  return v.upi ? svg(ctx, v.upi.link) : fail(404, 'Not available');
+});
+// The customer says they paid the bill by UPI. Staff still check their UPI app before closing it.
+on('POST', '/api/b/:pid/claim', async ctx => {
+  const bill = await billByPid(ctx.params.pid), now = Date.now();
+  await limit(`claim:${bill.shop_id}:${clientIp(ctx.req)}`, 30, 10 * MIN, 'Too many payments from this network. Please show your payment at the counter.');
+  const done = await get("UPDATE bills SET claimed_at=COALESCE(claimed_at, ?), utr=?, updated_at=? WHERE id=? AND status='open' RETURNING claimed_at", now, str(ctx.body.utr, 30, 'Reference', false), now, bill.id);
+  if (!done) fail(409, 'This bill is already closed.');
+  if (done.claimed_at === now) await push.alertShop(bill.shop_id);
+  return OK;
+});
+// Staff close a bill when it is paid. Its orders then count as sales, at this time.
+on('POST', '/api/bills/:pid/close', async ctx => {
+  const { s, bill } = await myBill(ctx), method = ctx.body.method, now = Date.now();
+  if (!['cash', 'upi'].includes(method)) fail(400, 'Choose cash or UPI');
+  await tx(async () => {
+    const b = await get('SELECT * FROM bills WHERE id=? FOR UPDATE', bill.id);
+    if (b.status !== 'open') fail(409, 'This bill was just changed on another screen.');
+    if (await get("SELECT id FROM orders WHERE bill_id=? AND status='new'", b.id)) fail(409, 'An order on this bill is waiting. Accept or cancel it first.');
+    const paid = await all("UPDATE orders SET status='paid', paid_at=?, pay_method=?, seen=1, updated_at=? WHERE bill_id=? AND status='open' RETURNING id", now, method, now, b.id);
+    await run('UPDATE bills SET status=?, pay_method=?, paid_at=?, updated_at=? WHERE id=?', paid.length ? 'paid' : 'cancelled', method, now, now, b.id);
+  });
+  return OK;
+});
+on('POST', '/api/bills/:pid/cancel', async ctx => {
+  const { s, bill } = await myBill(ctx), now = Date.now();
+  await tx(async () => {
+    const b = await get('SELECT * FROM bills WHERE id=? FOR UPDATE', bill.id);
+    if (b.status !== 'open') fail(409, 'This bill was just changed on another screen.');
+    await run("UPDATE orders SET status='cancelled', seen=1, updated_at=? WHERE bill_id=? AND status IN ('new','open')", now, b.id);
+    await run("UPDATE bills SET status='cancelled', updated_at=? WHERE id=?", now, b.id);
+  });
+  await log('owner', s.id, 'bill_cancelled', bill.table_no ? `Table ${bill.table_no}` : bill.name);
+  return OK;
+});
+// Undo for a bill closed or cancelled by mistake, the same day.
+on('POST', '/api/bills/:pid/reopen', async ctx => {
+  const { s, bill } = await myBill(ctx), now = Date.now();
+  if (bill.status === 'open') return OK;
+  if (bill.updated_at < now - 12 * HOUR) fail(409, 'This bill is too old to open again.');
+  try {
+    await tx(async () => {
+      await run("UPDATE orders SET status='open', paid_at=NULL, pay_method='later', updated_at=? WHERE bill_id=? AND status IN ('paid','cancelled') AND updated_at>=?", now, bill.id, bill.updated_at);
+      await run("UPDATE bills SET status='open', paid_at=NULL, pay_method='', updated_at=? WHERE id=?", now, bill.id);
+    });
+  } catch (e) { throw isDuplicate(e) ? new Fail(409, `Table ${bill.table_no} already has a new bill.`) : e; }
+  if (bill.status === 'cancelled') await log('owner', s.id, 'bill_reopened', bill.table_no ? `Table ${bill.table_no}` : bill.name);
   return OK;
 });
 
@@ -683,7 +834,7 @@ on('POST', '/api/import/photo', async ctx => {
 }, 4_400_000);
 
 on('GET', '/api/orders', async ctx => {
-  const s = await owner(ctx), since = Date.now() - 2 * DAY;
+  const s = await owner(ctx), now = Date.now(), since = now - 2 * DAY;
   await expire(s.id);
   await checkPending(s);
   // An order reaches the shop only once the customer has paid. Unpaid ones are kept apart, with no alert,
@@ -691,11 +842,14 @@ on('GET', '/api/orders', async ctx => {
   const UNPAID = `status IN ('new','expired','cancelled') AND claimed_at IS NULL`;
   const recent = where => all(`SELECT * FROM orders WHERE shop_id=? AND ${where} AND updated_at>? ORDER BY updated_at DESC LIMIT 100`, s.id, since);
   const [active, done, unpaid] = await Promise.all([
-    all(`SELECT * FROM orders WHERE shop_id=? AND (status IN ('paid','preparing','ready') OR (status='new' AND claimed_at IS NOT NULL)) ORDER BY COALESCE(pickup_at, created_at), id LIMIT 500`, s.id),
-    recent(`status IN ('collected','not_collected','cancelled','expired','refunded') AND NOT (${UNPAID})`),
+    // While its timer runs an order is on the screen. When the time is up it moves to Finished by itself.
+    all(`SELECT * FROM orders WHERE shop_id=? AND ((status IN ('paid','open') AND ready_at>?) OR (status='new' AND claimed_at IS NOT NULL)) ORDER BY COALESCE(ready_at, created_at), id LIMIT 500`, s.id, now),
+    all(`SELECT * FROM orders WHERE shop_id=? AND (status IN ('collected','not_collected','refunded') OR (status IN ('cancelled','expired') AND claimed_at IS NOT NULL)
+      OR (status IN ('paid','open','preparing','ready') AND COALESCE(ready_at, 0)<=?)) AND GREATEST(updated_at, COALESCE(ready_at, 0))>? ORDER BY GREATEST(updated_at, COALESCE(ready_at, 0)) DESC LIMIT 100`, s.id, now, since),
     recent(UNPAID),
   ]);
-  return { active: active.map(orderOut), done: done.map(orderOut), unpaid: unpaid.map(orderOut), paused: !!s.paused, blocked: !!s.blocked, gatewayError: !!s.gateway_error, plan: planOf(s), tomorrow: dayStart(istDay(Date.now())) + DAY };
+  const bills = await billsOf(s.id, since);
+  return { active: active.map(orderOut), done: done.map(orderOut), unpaid: unpaid.map(orderOut), paused: !!s.paused, blocked: !!s.blocked, gatewayError: !!s.gateway_error, plan: planOf(s), tomorrow: dayStart(istDay(now)) + DAY, now, bills };
 });
 on('POST', '/api/orders/seen', async ctx => { await run('UPDATE orders SET seen=1 WHERE shop_id=? AND seen=0 AND claimed_at IS NOT NULL', (await owner(ctx)).id); return OK; });
 on('POST', '/api/orders/:pid/status', async ctx => {
@@ -704,14 +858,31 @@ on('POST', '/api/orders/:pid/status', async ctx => {
   if (o.shop_id !== s.id) fail(404, 'Order not found');
   if (o.status !== from) fail(409, clash);
   if (!NEXT[from]?.includes(to)) fail(400, 'That change is not allowed');
+  // Pay-later orders are accepted into their bill, and are paid when the whole bill is.
+  const onBill = o.pay_method === 'later';
+  if (onBill !== (to === 'open' || from === 'open') && !(onBill && ['new', 'cancelled'].includes(to))) fail(400, onBill ? 'This order is paid with its bill. Use Bills.' : 'That change is not allowed');
+  if (onBill && (await get('SELECT status FROM bills WHERE id=?', o.bill_id))?.status !== 'open') fail(409, 'This bill is already closed.');
   // The first payment time is kept, so undoing a step never moves a sale to another day.
-  const now = Date.now(), paidAt = to === 'new' || to === 'cancelled' ? null : o.paid_at ?? now;
+  const now = Date.now(), paidAt = ['new', 'cancelled', 'open'].includes(to) ? null : o.paid_at ?? now;
   // Undoing back to "new" keeps the order on the shop's screen instead of hiding it as unpaid.
   const claimedAt = to === 'new' ? o.claimed_at ?? now : o.claimed_at;
-  const done = await get('UPDATE orders SET status=?, paid_at=?, claimed_at=?, seen=1, updated_at=? WHERE id=? AND status=? RETURNING id', to, paidAt, claimedAt, now, o.id, from);
+  // Marking paid starts the timer. Undoing a refund keeps the time it had.
+  const readyAt = (to === 'paid' && from !== 'refunded') || to === 'open' ? readyAfterPay(o, s, now) : to === 'new' ? null : o.ready_at;
+  const done = await get('UPDATE orders SET status=?, paid_at=?, claimed_at=?, ready_at=?, seen=1, updated_at=? WHERE id=? AND status=? RETURNING id', to, paidAt, claimedAt, readyAt, now, o.id, from);
   if (!done) fail(409, clash);
+  if (to === 'open') await run('UPDATE bills SET accepted=1, updated_at=? WHERE id=?', now, o.bill_id);
   if (to === 'refunded') await log('owner', s.id, 'refunded', `#${o.token}`);
   return OK;
+});
+// "+5 min" moves the time on, "Ready now" ends it, and a finished order can be brought back for a few more minutes.
+on('POST', '/api/orders/:pid/time', async ctx => {
+  const s = await owner(ctx), o = await orderByPid(ctx.params.pid), now = Date.now(), { minutes, done } = ctx.body;
+  if (o.shop_id !== s.id) fail(404, 'Order not found');
+  if (!['paid', 'open'].includes(o.status)) fail(409, 'Only orders being made have a timer');
+  if (!done && !(Number.isInteger(minutes) && minutes >= 1 && minutes <= 60)) fail(400, 'Add 1 to 60 minutes');
+  const readyAt = done ? now : Math.max(o.ready_at ?? 0, now) + minutes * MIN;
+  await run('UPDATE orders SET ready_at=?, updated_at=? WHERE id=?', readyAt, now, o.id);
+  return { readyAt };
 });
 on('GET', '/api/reports', async ctx => {
   const s = await openOwner(ctx), q = ctx.url.searchParams, day = q.get('day') || istDay(Date.now()), span = Number(q.get('span'));
@@ -750,6 +921,7 @@ on('GET', '/api/o/:pid', async ctx => {
   return {
     order, shop: { ...publicShop(s), gstin: s.gstin, fssai: s.fssai },
     msLeft: o.status !== 'new' || o.claimed_at ? null : Math.max(0, o.created_at + PAY_WITHIN - Date.now()),
+    readyIn: ['paid', 'open'].includes(o.status) && o.ready_at ? Math.max(0, o.ready_at - Date.now()) : null,      // counted here, so a wrong phone clock doesn't matter
     auto: !!s.gateway_key && { test: isTest(s), open: payable && !o.claimed_at },
     upi: payable && s.upi_id && !s.gateway_key ? { id: s.upi_id, name: s.upi_name || s.name, link: upiLink(s, o) } : null,
   };
@@ -797,14 +969,15 @@ on('POST', '/api/o/:pid/claim', async ctx => {
   return OK;
 });
 on('POST', '/api/o/:pid/cancel', async ctx => {
-  const done = await get(`UPDATE orders SET status='cancelled', updated_at=? WHERE pid=? AND status='new' AND claimed_at IS NULL RETURNING id`, Date.now(), ctx.params.pid);
+  const done = await get(`UPDATE orders SET status='cancelled', updated_at=? WHERE pid=? AND status='new' AND (claimed_at IS NULL OR pay_method='later') RETURNING id`, Date.now(), ctx.params.pid);
   if (!done) { await orderByPid(ctx.params.pid); fail(409, 'Please ask the shop to cancel this order.'); }
   return OK;
 });
 on('GET', '/api/board/:slug', async ctx => {
   const s = await shopBySlug(ctx.params.slug), tomorrow = dayStart(istDay(Date.now())) + DAY;
-  const rows = await all(`SELECT token, status FROM orders WHERE shop_id=? AND status IN ('paid','preparing','ready') AND (pickup_at IS NULL OR pickup_at<?) ORDER BY updated_at, id`, s.id, tomorrow);
-  const tokens = ready => rows.filter(o => (o.status === 'ready') === ready).map(o => o.token);
+  // Numbers stay under "Ready" for 15 minutes after their time is up.
+  const now = Date.now(), rows = await all(`SELECT token, ready_at FROM orders WHERE shop_id=? AND status IN ('paid','open') AND ready_at>? AND ready_at<? ORDER BY ready_at, id`, s.id, now - 15 * MIN, tomorrow);
+  const tokens = ready => rows.filter(o => (o.ready_at <= now) === ready).map(o => o.token);
   shareBriefly(ctx);
   return { name: s.name, preparing: tokens(false), ready: tokens(true) };
 });
@@ -842,7 +1015,7 @@ on('GET', '/api/admin', async ctx => {
   ]);
   return {
     shops: shops.map(s => ({
-      id: s.id, name: s.name, slug: s.slug, ownerName: s.owner_name, phone: s.phone, address: s.address, upiId: s.upi_id, until: plan.paidUntil(s), free: !s.paid_until, locked: isLocked(s),
+      id: s.id, name: s.name, kind: KINDS[s.shop_type]?.[0] || '', slug: s.slug, ownerName: s.owner_name, phone: s.phone, address: s.address, upiId: s.upi_id, until: plan.paidUntil(s), free: !s.paid_until, locked: isLocked(s),
       auto: s.gateway_key ? (isTest(s) ? 'test' : 'live') : '',
       blocked: !!s.blocked, createdAt: s.created_at, items: s.items, orders: s.orders, today: s.today, sales: s.sales, unpaid: s.unpaid,
       stage: s.orders ? 'Taking orders' : !s.items ? 'No menu yet' : !canPay(s) ? 'No UPI ID' : !s.qr_at ? 'QR not opened' : 'Waiting for first order',
@@ -895,7 +1068,7 @@ const TYPES = {
 const INFO = ['about', 'pricing', 'contact', 'terms', 'privacy', 'refunds'];
 const PAGES = [
   [/^\/$/, 'owner.html'], [/^\/s\/[\w-]+$/, 'menu.html'], [/^\/o\/[\w-]+$/, 'order.html'],
-  [/^\/bill\/[\w-]+$/, 'bill.html'], [/^\/board\/[\w-]+$/, 'board.html'], [/^\/admin$/, 'admin.html'], [/^\/plan$/, 'plan.html'],
+  [/^\/bill\/[\w-]+$/, 'bill.html'], [/^\/b\/[\w-]+$/, 'tab.html'], [/^\/board\/[\w-]+$/, 'board.html'], [/^\/admin$/, 'admin.html'], [/^\/plan$/, 'plan.html'],
   ...INFO.map(p => [new RegExp(`^/${p}$`), p + '.html']),
 ];
 const RZP = 'https://*.razorpay.com';

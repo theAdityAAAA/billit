@@ -1,30 +1,14 @@
 import { $, esc, money, api, toast, poll, beep, lastPath, when, lineText } from './common.js';
 import { draw } from './art.js';
 import { loadRazorpay, openRazorpay } from './razorpay.js';
+import { phone, APPS, appLink } from './upi.js';
 
 const pid = lastPath();
-const phone = /Android|iPhone|iPad/i.test(navigator.userAgent);
-const android = /Android/i.test(navigator.userAgent);
-// name, Android package, iPhone link. iPhones have no "choose an app" list, so each app needs its own button.
-const APPS = [
-  ['PhonePe', 'com.phonepe.app', 'phonepe://pay?'],
-  ['Google Pay', 'com.google.android.apps.nbu.paisa.user', 'tez://upi/pay?'],
-  ['Paytm', 'net.one97.paytm', 'paytmmp://pay?'],
-];
-const appLink = (link, [name, pkg, ios]) => {
-  const query = link.slice(link.indexOf('?') + 1);
-  if (!android) return ios + query;
-  // If the app is missing, Chrome comes back to this page instead of going to the Play Store.
-  const back = encodeURIComponent(`${location.origin}${location.pathname}#no-${name.replace(' ', '')}`);
-  return `intent://pay?${query}#Intent;scheme=upi;package=${pkg};S.browser_fallback_url=${back};end`;
-};
-const STEPS = ['paid', 'preparing', 'ready', 'collected'];
-let shown = '', status = '', deadline = 0;
+const PAID = ['paid', 'preparing', 'ready', 'collected', 'not_collected'];
+let shown = '', status = '', deadline = 0, readyBy = 0, wasReady = null;
+const isReady = () => readyBy && Date.now() >= readyBy;
 
 const HEAD = {
-  paid: ['Payment confirmed', 'Your order is in the queue.'],
-  preparing: ['Being prepared', 'We will show it here when it is ready.'],
-  ready: ['Ready to collect', 'Please go to the counter and show this number.'],
   collected: ['Collected', 'Thank you. Enjoy!'],
   not_collected: ['Not collected', 'Please speak to the shop.'],
   cancelled: ['Order cancelled', 'Nothing will be prepared. If you already paid, show this number at the counter.'],
@@ -77,22 +61,24 @@ function payBlock({ order: o, upi, auto }) {
 }
 
 function render(d) {
-  const { order: o, shop } = d, at = STEPS.indexOf(o.status);
-  const [title, text] = HEAD[o.status] || [];
-  document.title = `${o.status === 'ready' ? 'READY ' : ''}#${o.token} · ${shop.name}`;
+  const { order: o, shop } = d, paid = PAID.includes(o.status), ready = isReady();
+  const [title, text] = o.status === 'paid' ? [] : HEAD[o.status] || [];
+  document.title = `${o.status === 'paid' && ready ? 'READY ' : ''}#${o.token} · ${shop.name}`;
   $('#app').innerHTML = `<header class="front plainfront"><h1>${esc(shop.name)}</h1></header><div class="wrap stack">
     <p id="offline" class="note warn" hidden>No internet. This page may be out of date.</p>
     <div class="card number center stack"><p class="soft">Order number for ${esc(o.name)}</p><p class="token num">#${esc(o.token)}</p>
       ${o.pickupAt ? `<p>Ready from <b>${when(o.pickupAt)}</b></p>` : ''}
-      ${at >= 0 ? `<ol class="steps">${['Paid', 'Preparing', 'Ready', 'Collected'].map((s, n) => `<li class="${n <= at ? 'on' : ''}">${s}</li>`).join('')}</ol>` : ''}</div>
-    ${title ? `<div class="note ${o.status === 'ready' ? 'ok' : ''}" role="status"><h2>${title}</h2><p>${text}</p></div>` : ''}
+      ${o.status === 'paid' && !ready && !o.pickupAt ? `<div class="timer"><span>Paid. Ready in</span><b class="num" id="ready"></b></div>` : ''}</div>
+    ${o.status === 'paid' && ready ? '<div class="note ok" role="status"><h2>Your order should be ready</h2><p>Please go to the counter and show this number.</p></div>' : ''}
+    ${o.status === 'paid' && !ready ? `<p class="soft center">${o.pickupAt ? 'We will keep it ready for you.' : 'The shop may need a few more minutes when it is busy. This page updates by itself.'}</p>` : ''}
+    ${title ? `<div class="note" role="status"><h2>${title}</h2><p>${text}</p></div>` : ''}
     ${o.status === 'new' ? payBlock(d) : ''}
     ${o.status === 'expired' ? `<div class="card stack"><h2>This order expired</h2><p>It was not paid in time.</p>
       <button class="full" data-act="${d.auto ? 'check' : 'claim'}">I already paid</button><a class="btn full" href="/s/${esc(shop.slug)}">Order again</a></div>` : ''}
     <div class="card"><table>${o.lines.map(l => `<tr><td style="width:58px">${draw(l.name, l.category)}</td><td>${lineText(l)}${l.note ? `<br><span class="soft pre">“${esc(l.note)}”</span>` : ''}</td><td class="r num">${money(l.price * l.qty)}</td></tr>`).join('')}
       <tr><td colspan="2"><b>Total</b></td><td class="r num"><b>${money(o.total)}</b></td></tr></table></div>
     <div class="row">
-      ${at >= 0 ? `<a class="btn grow" href="/bill/${pid}">View bill</a>` : ''}
+      ${paid ? `<a class="btn grow" href="/bill/${pid}">View bill</a>` : ''}
       <a class="btn grow" href="/s/${esc(shop.slug)}">Menu</a>
       <a class="btn grow" href="tel:${esc(shop.phone)}">Call shop</a>
       ${o.status === 'new' && !o.claimed ? '<button class="grow danger" data-act="cancel">Cancel order</button>' : ''}</div>
@@ -102,22 +88,33 @@ function render(d) {
 const countdown = () => {
   const s = Math.max(0, Math.round((deadline - Date.now()) / 1000));
   if ($('#left')) $('#left').textContent = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+  if (readyBy && $('#ready')) {
+    const r = Math.max(0, Math.ceil((readyBy - Date.now()) / 1000));
+    $('#ready').textContent = r >= 3600 ? when(Date.now() + r * 1000) : `${Math.floor(r / 60)}:${String(r % 60).padStart(2, '0')}`;
+  }
+  if (last && !busy && status === 'paid' && isReady() !== wasReady) { busy = true; refresh().finally(() => { busy = false; }); }      // time is up: show "ready"
 };
+let last = null, busy = false;
 setInterval(countdown, 1000);
 
 async function refresh() {
   try {
     const d = await api('GET', `/api/o/${pid}`);
     if (d.msLeft !== null) deadline = Date.now() + d.msLeft;
+    const before = readyBy;
+    readyBy = d.readyIn === null ? 0 : Date.now() + d.readyIn;
+    if (before && readyBy - before > 60_000 && !isReady()) toast('The shop needs a few more minutes');
     // Redraw only when something changed, so typing is never interrupted.
-    const key = d.order.status + d.order.claimed + !!d.auto;
+    const ready = d.order.status === 'paid' && isReady(), key = d.order.status + d.order.claimed + !!d.auto + ready;
+    last = d;
     if (key !== shown) {
       render(d);
       checkHash();
-      if (d.order.status === 'ready' && status && status !== 'ready') { beep(); navigator.vibrate?.([300, 150, 300]); }
+      if (ready && wasReady === false) { beep(); navigator.vibrate?.([300, 150, 300]); }
       shown = key;
       status = d.order.status;
     }
+    wasReady = d.order.status === 'paid' ? ready : null;
     $('#offline').hidden = true;
     countdown();
   } catch (e) {
@@ -174,4 +171,4 @@ document.addEventListener('click', async e => {
 });
 
 // Finished orders barely change, so check them rarely.
-poll(refresh, () => (['new', 'paid', 'preparing', 'ready'].includes(status) || !status ? 5000 : 60000));
+poll(refresh, () => (status === 'new' || !status || (status === 'paid' && !isReady()) ? 5000 : 60000));

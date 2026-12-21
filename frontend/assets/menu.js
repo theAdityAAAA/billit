@@ -2,29 +2,42 @@ import { $, esc, money, api, toast, newId, lastPath, dietTag } from './common.js
 import { draw, topping } from './art.js';
 
 const slug = lastPath();
-const staff = new URLSearchParams(location.search).has('staff');
+const params = new URLSearchParams(location.search), staff = params.has('staff');
+// Customers type the number written on their table. Coming back from a bill keeps it (?t=5). Staff adding to a bill come with ?bill=…
+let table = Number(params.get('t')) || null;
+const tableKey = `table:${slug}`;
+const billKey = `bill:${slug}`;
+let bill = null;      // the bill this phone is adding to: { pid, table, total, status }
 const store = {
   get: (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } },
   set: (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} },
 };
 const cartKey = `cart:${slug}${staff ? ':staff' : ''}`, ordersKey = `orders:${slug}`;
+if (!table && !staff) { const t = store.get(tableKey, null); if (t && Date.now() - t.at < 3 * 3600e3) table = t.n; }      // same visit
 let device = store.get('device', '');
 if (!device) store.set('device', device = newId());
 
 let shop, menu, orderKey = newId();
 let cart = store.get(cartKey, []);       // [{ id, variant, qty, note }]
 
-const itemOf = l => menu.find(i => i.id === l.id);
+// Staff can add any item with their own price. It lives only in the cart.
+const customItem = l => ({ id: l.id, name: l.name, category: 'Other', variants: [{ label: '', price: l.price }], available: true, leadHours: 0, diet: '', photo: '' });
+const itemOf = l => (l.custom ? customItem(l) : menu.find(i => i.id === l.id));
 const priceOf = l => itemOf(l)?.variants.find(v => v.label === l.variant)?.price;
-const usable = l => itemOf(l)?.available && priceOf(l) !== undefined;
+const usable = l => (l.custom ? staff : itemOf(l)?.available && priceOf(l) !== undefined);
 const total = () => cart.reduce((s, l) => s + priceOf(l) * l.qty, 0);
+const gstExtra = sub => (shop.gst.mode === 'extra' ? Math.round(sub * shop.gst.rate / 100) : 0);
+const toPay = () => total() + gstExtra(total());
 const lead = () => Math.max(0, ...cart.map(l => itemOf(l).leadHours));
+const canNow = () => shop.payMode !== 'later' && shop.upi;
+const canLater = () => shop.payMode !== 'now' && !lead();
 const save = () => { store.set(cartKey, cart); orderKey = newId(); };
 
 async function load() {
   const data = await api('GET', `/api/s/${slug}`);
   shop = data.shop;
   menu = data.menu;
+  if (table && !(Number.isInteger(table) && table >= 1 && table <= shop.tables)) table = null;
   const before = cart.length;
   cart = cart.filter(usable);
   if (cart.length !== before) save();
@@ -45,7 +58,7 @@ function stepper(i, v) {
   return `<span class="step"><button ${data} data-by="-1" aria-label="Remove one ${name}">−</button><b class="num">${l.qty}</b><button ${data} data-by="1" aria-label="Add one more ${name}">+</button></span>`;
 }
 
-const closedOnline = () => !staff && (shop.paused || !shop.upi || !shop.open);
+const closedOnline = () => !staff && (shop.paused || !shop.open || (!shop.upi && shop.payMode === 'now'));
 const clock = t => { const [h, m] = t.split(':').map(Number); return `${h % 12 || 12}${m ? ':' + String(m).padStart(2, '0') : ''} ${h < 12 ? 'am' : 'pm'}`; };
 const notice = h => (h % 24 ? `${h} hour${h > 1 ? 's' : ''}` : `${h / 24} day${h > 24 ? 's' : ''}`);
 const canOrder = i => i.available && !closedOnline();
@@ -116,7 +129,7 @@ function showCategory(name) {
 function drawCart() {
   const was = !!$('#checkout');
   const count = cart.reduce((s, l) => s + l.qty, 0);
-  $('#cart').innerHTML = count && !closedOnline() ? `<div class="cartbar ${was ? '' : 'in'}"><button class="primary full" id="checkout"><span>${count} item${count > 1 ? 's' : ''}</span><span class="num">View cart · ${money(total())}</span></button></div>` : '';
+  $('#cart').innerHTML = count && !closedOnline() ? `<div class="cartbar ${was ? '' : 'in'}"><button class="primary full" id="checkout"><span>${count} item${count > 1 ? 's' : ''}</span><span class="num">View cart · ${money(toPay())}</span></button></div>` : '';
 }
 
 function sheet(id) {
@@ -150,10 +163,12 @@ function render() {
       ${!staff && shop.open && !closedOnline() ? `<p class="open">Open till ${clock(shop.closes)}</p>` : ''}
       ${show.length < 3 ? '' : `<div class="counter" aria-hidden="true">${show.map(i => `<span>${draw(i.name, i.category)}</span>`).join('')}</div>`}</header>
     <div class="info stack">${staff ? '<div class="note">Counter order: take the payment first, then add it here. <a href="/">Back to orders</a></div>' : ''}
+    ${table || bill ? `<div class="note ok">${table ? `<b>Table ${table}.</b> ` : ''}${bill ? `${staff ? 'Adding to this bill' : 'You have a bill open'}: <b class="num">${money(bill.total)}</b>. ${staff ? '' : `<a href="/b/${bill.pid}">See your bill</a>`}` : ''}</div>` : ''}
     <div id="mine"></div>
     ${staff ? '' : !shop.open ? `<div class="note warn"><b>The shop is closed right now.</b> You can order from ${clock(shop.opens)} to ${clock(shop.closes)}.</div>`
       : closedOnline() ? '<div class="note warn">The shop is not taking online orders right now. Please ask at the counter.</div>' : ''}
-    ${menu.length ? `<input id="search" type="search" placeholder="Search the menu" aria-label="Search the menu" value="${esc(query)}">` : '<p class="card">The menu is being added. Please check again soon.</p>'}</div>
+    ${menu.length ? `<input id="search" type="search" placeholder="Search the menu" aria-label="Search the menu" value="${esc(query)}">` : '<p class="card">The menu is being added. Please check again soon.</p>'}
+    ${staff ? '<button class="full" id="anyitem">Add any item, with your own price</button>' : ''}</div>
     ${menu.length ? `<nav class="cats ${anyPic ? '' : 'words'}" aria-label="Categories">${cats.map(c => `<button data-cat="${esc(c)}">${anyPic ? `<span class="dot" style="--f:${fieldOf(c)}">${catPic(c)}</span>` : ''}${esc(c)}</button>`).join('')}</nav>
     <section id="items" class="field"></section><div id="next"></div>` : ''}
     <div class="foot soft">${menu.some(i => !i.photo && draw(i.name, i.category)) ? '<p>Drawings show the flavour. The real item may look different.</p>' : ''}
@@ -169,9 +184,19 @@ function render() {
 
 let mine = '';
 const showMine = () => { if ($('#mine')) $('#mine').innerHTML = mine; };
+// Pay later: keep adding to the same bill until it is paid. Staff come with the bill in the address.
+async function findBill() {
+  const pid = staff ? params.get('bill') : store.get(billKey, null);
+  if (!pid || (!staff && !canLater())) return;
+  const v = await api('GET', `/api/b/${pid}`).catch(() => null);
+  // A phone at another table starts that table's own bill.
+  if (v?.bill.status === 'open' && (staff || !table || v.bill.table === table)) { bill = { pid, table: v.bill.table, total: v.total }; table = staff ? v.bill.table : table; }
+  else if (!staff) store.set(billKey, null);
+}
+
 async function loadMine() {
   if (staff) return;
-  const label = { new: 'waiting for payment', paid: 'payment confirmed', preparing: 'being prepared', ready: 'READY to collect' };
+  const label = { new: 'waiting for payment', paid: 'paid. See when it is ready' };
   const found = await Promise.all(store.get(ordersKey, []).map(pid => api('GET', `/api/o/${pid}`).catch(() => null)));
   mine = found.filter(o => o && label[o.order.status])
     .map(({ order: o }) => `<p class="note" style="margin-bottom:8px"><a href="/o/${o.pid}"><b>Order #${esc(o.token)}</b>: ${label[o.status]}. Open</a></p>`).join('');
@@ -186,8 +211,11 @@ function drawLines() {
   const hours = lead();
   $('#lines', d).innerHTML = cart.map((l, n) => `<div class="line"><div class="row between" style="flex-wrap:nowrap">${pic(itemOf(l)) ? `<span class="thumb">${pic(itemOf(l))}</span>` : ''}<span class="grow"><b>${esc(itemOf(l).name)}</b>${l.variant ? ` <span class="soft">${esc(l.variant)}</span>` : ''}<br><span class="num">${money(priceOf(l) * l.qty)}</span></span>${stepper(itemOf(l), { label: l.variant })}</div>
       ${itemOf(l).allowNote ? `<label><small>Message on it (optional)</small><input name="note${n}" maxlength="150" value="${esc(l.note)}" placeholder="Happy Birthday…"></label>` : ''}</div>`).join('')
-    + (hours ? `<p class="note">This order will be ready in about ${notice(hours)}. You will see the time after you order.</p>` : '');
-  $('#sum', d).textContent = money(total());
+    + (hours ? `<p class="note">This order will be ready in about ${notice(hours)}. You will see the time after you order.</p>`
+      : staff ? '' : `<p class="soft">Usually ready about ${shop.prepMin} minutes after ${canNow() && canLater() ? 'you pay, or after the shop accepts it' : canNow() ? 'you pay' : 'the shop accepts it'}.</p>`);
+  const tax = gstExtra(total());
+  $('#gst', d).innerHTML = tax ? `<span>GST ${shop.gst.rate}%</span><span class="num">${money(tax)}</span>` : '';
+  $('#sum', d).textContent = money(total() + tax);
 }
 
 const toInput = ms => new Date(ms + 5.5 * 3600e3).toISOString().slice(0, 16);      // India time
@@ -197,16 +225,21 @@ function checkout() {
   d.innerHTML = `<form class="stack">
     <div class="row between"><h2>Your order</h2><button type="button" class="plain" data-close>Add more</button></div>
     <div id="lines"></div>
+    <div class="row between soft" id="gst"></div>
     <div class="row between total"><b>Total</b><b class="num" id="sum"></b></div>
-    <label>${staff ? 'Customer name' : 'Your name'}<input name="name" required maxlength="40" autocomplete="given-name" value="${staff ? '' : esc(last.name)}"></label>
-    ${staff ? `<div><label>Paid by</label><div class="choice"><label><input type="radio" name="pay" value="upi" checked> UPI</label>
-      <label><input type="radio" name="pay" value="cash"> Cash</label></div></div>
+    ${!staff && shop.tables && !bill ? `<label>Table number <small>(written on your table. Leave empty for a parcel)</small><input name="table" type="number" inputmode="numeric" min="1" max="${shop.tables}" value="${table ?? ''}"></label>` : ''}
+    <label>${staff ? 'Customer name' : 'Your name'}<input name="name" required maxlength="40" autocomplete="given-name" value="${staff ? (bill ? 'Waiter' : '') : esc(last.name)}"></label>
+    ${staff && bill ? '' : staff ? `<div><label>Payment</label><div class="choice"><label><input type="radio" name="pay" value="upi" checked> Paid by UPI</label>
+      <label><input type="radio" name="pay" value="cash"> Paid in cash</label><label><input type="radio" name="pay" value="later"> Pay later, on a bill</label></div></div>
+    ${shop.tables ? `<label>Table number <small>(optional)</small><input name="table" type="number" inputmode="numeric" min="1" max="${shop.tables}"></label>` : ''}
     <details><summary>For another day (optional)</summary><div class="stack" style="padding-top:10px">
       <label>Pickup date and time <small>(${clock(shop.opens)} to ${clock(shop.closes)})</small><input type="datetime-local" name="at" min="${toInput(Date.now())}" max="${toInput(Date.now() + 59 * 86400e3)}"></label>
       <label>Mobile number<input name="phone" type="tel" inputmode="numeric" autocomplete="off" maxlength="15"></label></div></details>` : ''}
     <p class="error" role="alert" hidden></p>
-    <button class="primary full">${staff ? 'Add to queue' : 'Order and pay by UPI'}</button>
-    ${staff ? '' : '<p class="soft center">The shop gets your order after you pay.</p>'}
+    ${staff ? `<button class="primary full">${bill ? 'Add to the bill' : 'Add to queue'}</button>`
+      : bill && canLater() ? `<button class="primary full" value="later">Add to my bill</button><p class="soft center">Goes to the kitchen straight away. Pay at the end.</p>`
+      : `${canNow() ? `<button class="primary full" value="now">Pay now by UPI</button>` : ''}${canLater() ? `<button class="${canNow() ? '' : 'primary'} full" value="later">${canNow() ? 'Pay at the counter' : 'Send order'}</button>` : ''}
+        <p class="soft center">${canNow() && canLater() ? 'Pay now and the shop starts at once, or pay at the counter when you are done.' : canNow() ? 'The shop gets your order after you pay.' : 'Pay at the counter when you are done.'}${shop.payMode !== 'now' && lead() ? ' Items that need notice must be paid now.' : ''}</p>`}
   </form>`;
   document.body.append(d);
   const f = $('form', d), err = $('.error', d);
@@ -216,23 +249,27 @@ function checkout() {
   d.onclose = () => { store.set(cartKey, cart); d.remove(); };
   f.onsubmit = async e => {
     e.preventDefault();
-    const btn = $('button.primary', f);
+    const btn = e.submitter || $('button.primary', f), later = staff ? !!bill || f.pay?.value === 'later' : btn.value === 'later';
     btn.disabled = true;
     err.hidden = true;
     try {
       const r = await api('POST', `/api/s/${slug}/orders`, {
-        clientKey: orderKey, device, staff, name: f.name.value, payMethod: staff ? f.pay.value : 'upi',
-        ...(staff ? { phone: f.phone.value, pickupAt: f.at.value ? Date.parse(f.at.value + ':00+05:30') : null } : {}),
-        items: cart, expectedTotal: total(),
+        clientKey: orderKey, device, staff, name: f.name.value, payMethod: staff ? (later ? 'later' : f.pay.value) : 'upi', pay: later ? 'later' : 'now',
+        table: bill ? undefined : f.table?.value || undefined, bill: later ? bill?.pid : undefined,
+        ...(staff && !bill ? { phone: f.phone.value, pickupAt: f.at.value ? Date.parse(f.at.value + ':00+05:30') : null } : {}),
+        items: cart, expectedTotal: toPay(),
       });
       cart = [];
       save();
-      if (staff) { location.href = '/?added=' + r.token; return; }
+      if (staff) { location.href = later ? '/?view=bills' : '/?added=' + r.token; return; }
       store.set('me', { name: f.name.value });
+      if (f.table?.value) store.set(tableKey, { n: Number(f.table.value), at: Date.now() });
+      if (r.bill) { store.set(billKey, r.bill); location.href = `/b/${r.bill}`; return; }
       store.set(ordersKey, [r.pid, ...store.get(ordersKey, [])].slice(0, 10));
       location.href = `/o/${r.pid}`;
     } catch (e2) {
       btn.disabled = false;
+      if (e2.billClosed) { store.set(billKey, null); bill = null; d.close(); render(); toast(e2.message); return; }
       if (e2.menuChanged) {
         await load().catch(() => {});
         d.close();
@@ -240,6 +277,27 @@ function checkout() {
         toast(e2.message);
       } else { err.textContent = e2.message; err.hidden = false; }
     }
+  };
+  d.showModal();
+}
+
+function anyItem() {
+  const d = document.createElement('dialog');
+  d.innerHTML = `<form class="stack"><h2>Add any item</h2><p class="soft">For things not on the menu, like extra butter or a special dish.</p>
+    <label>Item name<input name="name" required maxlength="60"></label>
+    <div class="row"><label class="grow">Price in ₹<input name="price" type="number" inputmode="decimal" min="1" step="0.01" required></label><label class="grow">How many<input name="qty" type="number" inputmode="numeric" min="1" max="50" value="1" required></label></div>
+    <div class="row"><button class="primary grow">Add</button><button type="button" data-close>Cancel</button></div></form>`;
+  document.body.append(d);
+  $('[data-close]', d).onclick = () => d.close();
+  d.onclose = () => d.remove();
+  $('form', d).onsubmit = e => {
+    e.preventDefault();
+    const f = e.target;
+    cart.push({ id: -Date.now(), custom: true, name: f.name.value.trim(), price: Math.round(Number(f.price.value) * 100), qty: Number(f.qty.value), variant: '', note: '' });
+    save();
+    d.close();
+    drawCart();
+    toast(`${f.name.value.trim()} added`);
   };
   d.showModal();
 }
@@ -281,6 +339,7 @@ document.addEventListener('click', e => {
   else if ('done' in b.dataset) b.closest('dialog').close();
   else if (b.id === 'checkout') checkout();
   else if (b.id === 'report') report();
+  else if (b.id === 'anyitem') anyItem();
 });
 // Coming back with the browser's Back button should show the current cart and orders.
 addEventListener('pageshow', e => { if (e.persisted) location.reload(); });
@@ -288,4 +347,4 @@ addEventListener('pageshow', e => { if (e.persisted) location.reload(); });
 // While the shop is closed, check each minute so the page opens by itself.
 setInterval(() => { if (shop && !shop.open && !staff && !document.hidden) load().then(() => shop.open && render()).catch(() => {}); }, 60000);
 
-load().then(() => { render(); loadMine(); }).catch(e => { $('#app').innerHTML = `<div class="wrap"><p class="card">${esc(e.message)}</p></div>`; });
+load().then(findBill).then(() => { render(); loadMine(); }).catch(e => { $('#app').innerHTML = `<div class="wrap"><p class="card">${esc(e.message)}</p></div>`; });

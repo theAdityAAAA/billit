@@ -10,7 +10,8 @@ try {
     <hr><p><b style="font-size:20px">#${esc(o.token)}</b> ${esc(o.name)}</p><p>${when(o.paidAt || o.createdAt)}</p>
     ${o.pickupAt ? `<p>Ready from ${when(o.pickupAt)}</p>` : ''}<hr>
     <table>${o.lines.map(l => `<tr><td>${lineText(l)}${l.note ? `<br>“${esc(l.note)}”` : ''}</td><td class="r num">${money(l.price * l.qty)}</td></tr>`).join('')}
-      <tr><td><b>Total</b></td><td class="r num"><b>${money(o.total)}</b></td></tr></table><hr>
+      ${o.tax && o.gst.startsWith('extra') ? `<tr><td>Items</td><td class="r num">${money(o.total - o.tax)}</td></tr><tr><td>CGST ${Number(o.gst.split(':')[1]) / 2}%</td><td class="r num">${money(Math.floor(o.tax / 2))}</td></tr><tr><td>SGST ${Number(o.gst.split(':')[1]) / 2}%</td><td class="r num">${money(o.tax - Math.floor(o.tax / 2))}</td></tr>` : ''}
+      <tr><td><b>Total</b></td><td class="r num"><b>${money(o.total)}</b></td></tr>${o.tax && o.gst.startsWith('included') ? `<tr><td colspan="2">Includes GST of ${money(o.tax)}</td></tr>` : ''}</table><hr>
     <p class="center"><b>${PAID.includes(o.status) ? `Paid by ${o.payMethod === 'upi' ? 'UPI' : 'cash'}` : o.status === 'refunded' ? 'REFUNDED' : 'NOT PAID'}</b></p>
     <p class="center">Thank you</p><p class="center">Ordering by <b>Billit</b></p>
     <p class="center noprint" style="margin-top:14px"><button class="primary" id="print">Print or save as PDF</button></p></div>`;

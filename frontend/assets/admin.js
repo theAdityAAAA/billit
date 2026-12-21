@@ -20,7 +20,7 @@ async function load() {
 
 const shopRows = () => {
   const list = data.shops.filter(s => (!stage || (stage === 'Blocked' ? s.blocked : stage === 'Plan ended' ? s.locked : stage === 'Paying' ? !s.free : s.stage === stage)) && `${s.name} ${s.ownerName} ${s.phone} ${s.address}`.toLowerCase().includes(q.toLowerCase()));
-  return list.map(s => `<tr><td><b>${esc(s.name)}</b> ${s.blocked ? '<span class="tag bad">Blocked</span>' : ''}<br><span class="soft">${esc(s.address)}</span></td>
+  return list.map(s => `<tr><td><b>${esc(s.name)}</b> ${s.kind ? `<span class="tag">${esc(s.kind)}</span>` : ''} ${s.blocked ? '<span class="tag bad">Blocked</span>' : ''}<br><span class="soft">${esc(s.address)}</span></td>
     <td>${esc(s.ownerName)}<br><a href="tel:${esc(s.phone)}">${esc(s.phone)}</a></td>
     <td><span class="tag ${s.stage === 'Taking orders' ? 'ok' : 'warn'}">${s.stage}</span><br><span class="soft">${s.items} items${s.auto ? `, Razorpay${s.auto === 'test' ? ' (test)' : ''}` : s.upiId ? '' : ', no UPI ID'}</span></td>
     <td class="num">${s.today} today<br><span class="soft">${s.orders} in total</span></td><td class="num">${money(s.sales)}<br><span class="soft">${s.unpaid} never paid</span></td>

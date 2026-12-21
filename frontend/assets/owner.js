@@ -2,8 +2,8 @@ import { $, esc, money, api, toast, poll, beep, soundOn, when, time, lineText, d
 import * as alerts from './alerts.js';
 import { parseMenu, parsePrices, showPrices } from './menu-text.js';
 
-let shop, menu, links, tab = 'orders', orders = null, ordersKey = '', view = 'now', report = { span: 1, day: '' };
 const params = new URLSearchParams(location.search);
+let shop, menu, links, tab = 'orders', orders = null, ordersKey = '', view = params.get('view') || 'now', report = { span: 1, day: '' };
 
 // ---------- log in and register ----------
 function welcome(mode = 'register') {
@@ -12,6 +12,7 @@ function welcome(mode = 'register') {
     <p>${reg ? 'Let customers scan, order and pay from their own phone. Set up your shop here.' : 'Log in to your shop.'}</p></header><div class="wrap stack" style="max-width:440px">
     <form class="card stack">
       ${reg ? `<label>Shop name<input name="name" required maxlength="60" autocomplete="organization"></label>
+      <label>What kind of shop?<select name="kind" required>${kindOptions('')}</select></label>
       <label>Your name<input name="ownerName" required maxlength="60" autocomplete="name"></label>
       <label>Shop address <small>(shown to customers)</small><input name="address" maxlength="200"></label>` : ''}
       <label>Mobile number ${reg ? '<small>(customers can call it)</small>' : ''}<input name="phone" type="tel" inputmode="numeric" required maxlength="15" autocomplete="username"></label>
@@ -41,6 +42,9 @@ function submit(form, fn) {
   };
 }
 
+const KINDS = [['bakery', 'Bakery or cake shop'], ['sweets', 'Sweet shop'], ['cafe', 'Café or tea stall'], ['restaurant', 'Restaurant or hotel'], ['fastfood', 'Fast food or snacks'], ['other', 'Other']];
+const kindOptions = now => (now ? '' : '<option value="">Choose one</option>') + KINDS.map(([k, v]) => `<option value="${k}" ${k === now ? 'selected' : ''}>${v}</option>`).join('');
+
 let plan;
 const planDay = () => new Date(plan.until).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata', day: 'numeric', month: 'long', year: 'numeric' });
 async function reload() { ({ shop, menu, plan, ...links } = await api('GET', '/api/me')); }
@@ -65,6 +69,20 @@ function drawLocked() {
 
 // ---------- orders ----------
 const fresh = () => orders?.active.filter(o => !o.seen) || [];
+// The server's clock decides when time is up, so a phone with the wrong time still counts down correctly.
+let skew = 0;
+const left = until => until - (Date.now() + skew);
+const mmss = ms => { const s = Math.max(0, Math.ceil(ms / 1000)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
+setInterval(() => {
+  let over = false;
+  for (const t of document.querySelectorAll('[data-until]')) {
+    const ms = left(Number(t.dataset.until));
+    t.textContent = mmss(ms);
+    t.classList.toggle('late', ms < 60_000);
+    if (ms <= 0) over = true;
+  }
+  if (over) refresh();      // the server moves it to Finished
+}, 1000);
 let asked = 0, shown = 0;
 async function refresh() {
   if (!shop) return;
@@ -75,6 +93,7 @@ async function refresh() {
     if (ask < shown) return;      // a newer list is already on screen
     shown = ask;
     if (fresh().length && !next.active.some(o => !o.seen)) alerts.clear();
+    skew = next.now - Date.now();
     if (next.plan.locked !== plan.locked) { plan = next.plan; ordersKey = key; orders = next; frame(); return; }
     plan = next.plan;
     if (key !== ordersKey) {
@@ -128,26 +147,52 @@ function redrawAlerts() { if (tab === 'shop') { if ($('#alerts')) $('#alerts').o
 
 const ACTIONS = {
   new: [['paid', 'Mark paid', 'primary'], ['cancelled', 'Cancel', 'danger']],
-  paid: [['preparing', 'Start preparing', 'primary']],
-  preparing: [['ready', 'Ready', 'primary']],
-  ready: [['collected', 'Collected', 'primary'], ['not_collected', 'Not collected', '']],
+  accept: [['open', 'Accept', 'primary'], ['cancelled', 'Cancel', 'danger']],
   unpaid: [['paid', 'Payment found. Add to queue', '']], cancelled: [['paid', 'Payment found. Add to queue', '']],
 };
-const DONE = { collected: ['Collected', 'ok'], not_collected: ['Not collected', 'warn'], cancelled: ['Cancelled', ''], expired: ['Never paid', ''], refunded: ['Refunded', 'bad'] };
+const DONE = { open: ['Served. On the bill', 'ok'], paid: ['Done', 'ok'], preparing: ['Done', 'ok'], ready: ['Done', 'ok'], collected: ['Collected', 'ok'], not_collected: ['Not collected', 'warn'], cancelled: ['Cancelled', ''], expired: ['Never paid', ''], refunded: ['Refunded', 'bad'] };
 
 function orderCard(o) {
-  const unpaid = !o.claimed && ['new', 'expired', 'cancelled'].includes(o.status), done = DONE[o.status], canRefund = ['paid', 'preparing', 'ready', 'collected', 'not_collected'].includes(o.status);
+  const timing = ['paid', 'open'].includes(o.status) && o.readyAt > Date.now() + skew, advance = timing && o.pickupAt >= orders.tomorrow;
+  const onBill = o.payMethod === 'later', billOf = o.billId && orders.bills.find(b => b.id === o.billId);
+  const unpaid = !o.claimed && ['new', 'expired', 'cancelled'].includes(o.status), done = !timing && DONE[o.status];
+  const canRefund = !onBill && ['paid', 'preparing', 'ready', 'collected', 'not_collected'].includes(o.status);
+  const actions = ACTIONS[onBill ? (o.status === 'new' ? 'accept' : '') : unpaid ? 'unpaid' : timing ? '' : o.status] || [];
   return `<article class="card order ${o.seen ? '' : 'fresh'}">
-    <div class="row between"><span class="t num">#${esc(o.token)}</span><span class="soft">${time(o.createdAt)}</span></div>
+    <div class="row between"><span class="t num">#${esc(o.token)}</span>${o.table ? `<span class="tag table">Table ${o.table}</span>` : ''}<span class="soft">${time(o.createdAt)}</span></div>
     <p class="pre"><b>${esc(o.name)}</b>${o.phone ? ` · <a href="tel:${esc(o.phone)}">${esc(o.phone)}</a>` : ''}</p>
     ${o.pickupAt ? `<p><span class="tag warn">Pickup ${when(o.pickupAt)}</span></p>` : ''}
     <ul class="lines">${o.lines.map(l => `<li>${lineText(l)}${l.note ? `<em>“${esc(l.note)}”</em>` : ''}</li>`).join('')}</ul>
-    <p class="row"><b class="num">${money(o.total)}</b> <span class="tag">${o.payMethod === 'upi' ? 'UPI' : 'Cash'}</span>
+    <p class="row"><b class="num">${money(o.total)}</b> <span class="tag ${onBill ? 'warn' : ''}">${onBill ? 'Pay later' : o.payMethod === 'upi' ? 'UPI' : 'Cash'}</span>${o.billId && !onBill ? '<span class="tag">Bill paid</span>' : ''}
       ${done ? `<span class="tag ${done[1]}">${done[0]}</span>` : ''}${o.verified && o.status !== 'refunded' ? '<span class="tag ok">Payment confirmed</span>' : ''}${o.status === 'new' && o.claimed && !o.verified ? '<span class="tag warn">Customer says paid</span>' : ''}</p>
-    ${o.status === 'new' && o.claimed && !o.verified ? `<p class="soft">Check your own UPI app for ${money(o.total)}${o.utr ? `, reference ending ${esc(o.utr)}` : ''}. Do not rely on a screenshot.</p>` : ''}
-    <div class="row" style="margin-top:10px">${(ACTIONS[unpaid ? 'unpaid' : o.status] || []).map(([to, label, cls]) => `<button class="${cls} grow" data-pid="${o.pid}" data-from="${o.status}" data-to="${to}">${label}</button>`).join('')}</div>
-    ${canRefund ? `<div class="row"><a class="btn plain" href="/bill/${o.pid}" target="_blank">Bill</a><button class="plain danger" data-pid="${o.pid}" data-from="${o.status}" data-to="refunded">Refunded</button></div>` : ''}
+    ${onBill && o.status === 'new' ? `<p class="soft">${billOf?.orders > 1 ? `More food for ${o.table ? `Table ${o.table}` : 'an open bill'} from another phone. Check it is someone at that table, then accept.` : `A new bill${o.table ? ` for Table ${o.table}` : ''}. Check that this customer is in your shop, then accept.`}</p>` : ''}
+    ${o.status === 'new' && o.claimed && !o.verified && !onBill ? `<p class="soft">Check your own UPI app for ${money(o.total)}${o.utr ? `, reference ending ${esc(o.utr)}` : ''}. Do not rely on a screenshot.</p>` : ''}
+    ${timing && !advance ? `<div class="timer"><span class="soft">Ready in</span><b class="num" data-until="${o.readyAt}">${mmss(left(o.readyAt))}</b></div>
+      <div class="row"><button class="grow" data-time="${o.pid}" data-minutes="5">+5 min</button><button class="primary grow" data-time="${o.pid}" data-done="1">Ready now</button></div>` : ''}
+    ${['paid', 'open'].includes(o.status) && !timing ? `<div class="row"><button class="plain" data-time="${o.pid}" data-minutes="5">Bring back for 5 min</button></div>` : ''}
+    ${o.status === 'open' && view !== 'kitchen' ? `<div class="row"><button class="plain danger" data-pid="${o.pid}" data-from="open" data-to="cancelled">Remove from bill</button></div>` : ''}
+    <div class="row" style="margin-top:10px">${actions.map(([to, label, cls]) => `<button class="${cls} grow" data-pid="${o.pid}" data-from="${o.status}" data-to="${to}">${label}</button>`).join('')}</div>
+    ${canRefund && view !== 'kitchen' ? `<div class="row"><a class="btn plain" href="${billOf ? `/b/${billOf.pid}` : `/bill/${o.pid}`}" target="_blank">Bill</a><button class="plain danger" data-pid="${o.pid}" data-from="${o.status}" data-to="refunded">Refunded</button></div>` : ''}
   </article>`;
+}
+
+// Bills paid at the end, one per table or per customer.
+function drawBills() {
+  const open = orders.bills.filter(b => b.status === 'open'), closed = orders.bills.filter(b => b.status !== 'open').slice(0, 20);
+  const card = b => `<article class="card order stack">
+    <div class="row between"><span class="t">${b.table ? `Table ${b.table}` : esc(b.name)}</span><b class="num">${money(b.total)}</b></div>
+    <p class="soft">${b.orders} order${b.orders === 1 ? '' : 's'} · since ${time(b.createdAt)}${b.table ? ` · ${esc(b.name)}` : ''}</p>
+    ${b.waiting ? '<p><span class="tag warn">An order is waiting to be accepted</span></p>' : ''}
+    ${b.claimed ? `<p class="note warn">Customer says they paid ${money(b.total)} by UPI${b.utr ? `, reference ending ${esc(b.utr)}` : ''}. Check your UPI app.</p>` : ''}
+    ${b.status === 'open' ? `<div class="row"><a class="btn grow" href="/s/${esc(shop.slug)}?staff=1&bill=${b.pid}">Add items</a><a class="btn grow" href="/b/${b.pid}" target="_blank">See bill</a></div>
+      <div class="row"><button class="primary grow" data-bill="${b.pid}" data-paid="cash">Paid: Cash</button><button class="primary grow" data-bill="${b.pid}" data-paid="upi">Paid: UPI</button></div>
+      <button class="plain danger" data-bill="${b.pid}" data-cancelbill="1">Cancel bill</button>`
+    : `<p><span class="tag ${b.status === 'paid' ? 'ok' : ''}">${b.status === 'paid' ? `Paid by ${b.payMethod === 'upi' ? 'UPI' : 'cash'} at ${time(b.paidAt)}` : 'Cancelled'}</span></p>
+      <div class="row"><a class="btn plain" href="/b/${b.pid}" target="_blank">See bill</a><button class="plain" data-bill="${b.pid}" data-reopen="1">Open again</button></div>`}</article>`;
+  return `${shop.payMode === 'now' ? '<p class="note">Customers pay when they order. To let them pay at the end, change "How customers pay" in the Shop tab.</p>' : ''}
+    <div class="row"><a class="btn primary" href="/s/${esc(shop.slug)}?staff=1">New bill</a></div>
+    <div class="queue">${open.map(card).join('') || '<p class="soft">No open bills.</p>'}</div>
+    ${closed.length ? `<h2>Closed today</h2><div class="queue">${closed.map(card).join('')}</div>` : ''}`;
 }
 
 function drawOrders() {
@@ -155,20 +200,23 @@ function drawOrders() {
   // Paid orders for another day wait in Advance so they don't crowd today's queue.
   const later = orders.active.filter(o => o.pickupAt >= orders.tomorrow && o.status === 'paid');
   const now = orders.active.filter(o => !later.includes(o));
-  const col = (title, st) => {
-    const list = now.filter(o => o.status === st);
+  const col = (title, ...st) => {
+    const list = now.filter(o => st.includes(o.status));
     return `<section class="stack"><h2>${title} <span class="soft num">${list.length}</span></h2>${list.map(orderCard).join('') || '<p class="soft">None</p>'}</section>`;
   };
-  const tabs = [['now', `Today (${now.length})`], ['later', `Advance (${later.length})`], ['done', 'Finished'], ['unpaid', 'Not paid']];
+  const bills = orders.bills.filter(b => b.status === 'open');
+  const tabs = [['now', `Today (${now.length})`], ...(bills.length || shop.payMode !== 'now' ? [['bills', `Bills (${bills.length})`]] : []), ['later', `Advance (${later.length})`], ['done', 'Finished'], ['unpaid', 'Not paid'], ['kitchen', 'Kitchen screen']];
   $('#main').innerHTML = `<div class="stack">${offerAlerts()}<div class="row between">
       <div class="row">${tabs.map(([k, v]) => `<button data-view="${k}" class="${k === view ? 'primary' : ''}">${v}</button>`).join('')}</div>
       <div class="row">${plan.locked ? '' : `<a class="btn" href="/s/${esc(shop.slug)}?staff=1">Add counter order</a>`}<button data-act="pause">${orders.paused ? 'Resume orders' : 'Pause orders'}</button></div></div>
     ${orders.paused ? '<p class="note warn">Orders are paused. Customers can see the menu but cannot order.</p>' : ''}
-    ${view === 'now' ? `<div class="queue">${col('Check payment', 'new')}${col('To prepare', 'paid')}${col('Preparing', 'preparing')}${col('Ready', 'ready')}</div>`
+    ${view === 'now' ? `<div class="queue">${col(shop.payMode === 'now' ? 'Check payment' : 'New', 'new')}${col('Being made', 'paid', 'open')}</div>`
+      : view === 'kitchen' ? `<p class="soft">Keep this open on a screen in the kitchen. New food appears here with its timer.</p><div class="queue kitchen">${now.filter(o => ['paid', 'open'].includes(o.status)).map(orderCard).join('') || '<p class="soft">Nothing to make right now.</p>'}</div>`
+      : view === 'bills' ? drawBills()
       : `${view === 'unpaid' ? `<p class="note">These customers did not finish paying, so nothing needs to be made. ${shop.gateway ? 'Billit keeps checking them with Razorpay and moves an order to the queue if its payment arrives.' : 'If someone paid but their order is missing, find it here by number or name and check your UPI app first.'}</p>` : ''}<div class="queue">${({ later, done: orders.done, unpaid: orders.unpaid })[view].map(orderCard).join('') || '<p class="soft">Nothing here yet.</p>'}</div>`}</div>`;
 }
 
-const LABEL = { new: 'payment not checked', paid: 'paid', preparing: 'preparing', ready: 'ready', collected: 'collected', not_collected: 'not collected', cancelled: 'cancelled', refunded: 'refunded' };
+const LABEL = { new: 'not accepted', open: 'accepted. Timer started', paid: 'paid. Timer started', preparing: 'preparing', ready: 'ready', collected: 'collected', not_collected: 'not collected', cancelled: 'cancelled', refunded: 'refunded' };
 async function move(pid, from, to, undoable = true) {
   const o = [...orders.active, ...orders.done, ...orders.unpaid].find(x => x.pid === pid);
   try {
@@ -321,9 +369,10 @@ function drawQr() {
   const temporary = /^(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)|trycloudflare\.com$|ngrok/.test(host);
   $('#main').innerHTML = `<div class="stack">
     ${temporary ? '<p class="note warn noprint"><b>Test QR only. Do not print this one.</b> Billit is running on a temporary address, so this QR will stop working. Print it after Billit has its permanent web address.</p>' : ''}
-    ${shop.upiId || shop.gateway ? '' : '<p class="note noprint">You have not added a UPI ID, so customers cannot order yet. Add it in the Shop tab.</p>'}
+    ${shop.upiId || shop.gateway || shop.payMode !== 'now' ? '' : '<p class="note noprint">You have not added a UPI ID, so customers cannot order yet. Add it in the Shop tab.</p>'}
+    ${shop.tables ? '<p class="note noprint">One QR for the whole shop. Put a copy on each table, and write the table number on every table. Customers type that number when they order.</p>' : ''}
     <div class="poster"><div><h2>${esc(shop.name)}</h2><p class="scan">SCAN TO ORDER</p><img class="code" src="/api/qr" alt="QR code for your menu">
-      <p class="how">Open your phone camera and point it here</p><p>Choose your food and pay by UPI. No app needed.</p><p class="by">Ordering by <img class="logo" src="/logo.svg" alt="Billit"></p></div></div>
+      <p class="how">Open your phone camera and point it here</p><p>${shop.payMode === 'now' ? 'Choose your food and pay by UPI.' : shop.payMode === 'later' ? 'Choose your food. Pay when you are done.' : 'Choose your food. Pay now or at the end.'} No app needed.</p><p class="by">Ordering by <img class="logo" src="/logo.svg" alt="Billit"></p></div></div>
     <div class="row noprint"><button class="primary grow" data-act="print">Print</button><a class="btn grow" href="${esc(links.shopUrl)}" target="_blank">Open customer page</a></div>
     <div class="card noprint"><h3>Token screen</h3><p class="soft">Open this on a TV or spare phone so customers can see which orders are ready.</p><p class="pre"><a href="${esc(links.boardUrl)}" target="_blank">${esc(links.boardUrl)}</a></p></div></div>`;
 }
@@ -373,11 +422,19 @@ function drawShop() {
   $('#main').innerHTML = `<div class="stack"><div class="card row between"><div><h2>Your Billit plan</h2><p>${plan.locked ? 'Ended on' : plan.free ? 'Free until' : 'Paid until'} <b>${planDay()}</b>. Then ${money(plan.price)} a month.</p></div><a class="btn" href="/plan">See plan</a></div><h1>Shop details</h1><form id="details" class="card stack">
       <label>Shop name<input name="name" required maxlength="60" value="${esc(s.name)}"></label>
       <label>Address<input name="address" maxlength="200" value="${esc(s.address)}"></label>
+      <div class="row"><label class="grow">Kind of shop<select name="kind">${kindOptions(s.kind)}</select></label>
+        <label class="grow">Usual time for an order <small>(minutes)</small><input name="prepMin" type="number" inputmode="numeric" min="1" max="240" required value="${s.prepMin}"></label></div>
       <div class="row"><label class="grow">Opens<input type="time" name="opens" required value="${s.opens}"></label><label class="grow">Closes<input type="time" name="closes" required value="${s.closes}"></label></div>
       <label>UPI ID <small>${s.gateway ? '(not used while Razorpay is connected)' : '(customers pay this directly)'}</small><input name="upiId" maxlength="100" autocapitalize="none" value="${esc(s.upiId)}"></label>
       <label>Name on the UPI account <small>(customers check this before paying)</small><input name="upiName" maxlength="60" value="${esc(s.upiName)}"></label>
       <label id="confirm" hidden>Your password <small>(needed to change the UPI ID)</small><input name="password" type="password" autocomplete="current-password"></label>
-      <label>GSTIN <small>(optional, printed on bills)</small><input name="gstin" maxlength="20" value="${esc(s.gstin)}"></label>
+      <h2 style="margin-top:8px">Payments and bills</h2>
+      <label>How customers pay<select name="payMode">${[['now', 'Pay now by UPI (the order reaches you after payment)'], ['later', 'Pay at the counter (orders come straight in, paid at the end)'], ['both', 'Customer chooses']].map(([k, v]) => `<option value="${k}" ${k === s.payMode ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
+      <label>Number of tables <small>(0 if you have none. Write a number on each table. Customers type it, and each table gets one bill)</small><input name="tables" type="number" inputmode="numeric" min="0" max="200" required value="${s.tables}"></label>
+      <div class="row"><label class="grow">GST on bills<select name="gstMode">${[['none', 'No GST'], ['included', 'Included in my prices'], ['extra', 'Added on top of my prices']].map(([k, v]) => `<option value="${k}" ${k === s.gstMode ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
+        <label class="grow">GST rate<select name="gstRate">${[5, 12, 18].map(r => `<option value="${r}" ${r === s.gstRate ? 'selected' : ''}>${r}%</option>`).join('')}</select></label></div>
+      <p class="soft">Most restaurants charge 5% on top. Ask your CA which applies to you.</p>
+      <label>GSTIN <small>(needed for GST, printed on bills)</small><input name="gstin" maxlength="20" value="${esc(s.gstin)}"></label>
       <label>FSSAI licence number <small>(optional, printed on bills)</small><input name="fssai" maxlength="20" value="${esc(s.fssai)}"></label>
       <p class="error" role="alert" hidden></p><button class="primary">Save</button></form>
     ${alertCard()}
@@ -387,7 +444,7 @@ function drawShop() {
     <button data-act="logout">Log out</button></div>`;
   const f = $('#details');
   f.upiId.oninput = () => { $('#confirm').hidden = f.upiId.value.trim() === s.upiId; };
-  submit(f, async () => { await api('PUT', '/api/shop', Object.fromEntries(new FormData(f))); await reload(); if (tab === 'shop') drawShop(); toast('Saved'); });
+  submit(f, async () => { await api('PUT', '/api/shop', { ...Object.fromEntries(new FormData(f)), prepMin: Number(f.prepMin.value), tables: Number(f.tables.value), gstRate: Number(f.gstRate.value) }); await reload(); if (tab === 'shop') drawShop(); toast('Saved'); });
   submit($('#gateway'), async g => {
     const on = !!shop.gateway;
     if (on && !confirm('Disconnect Razorpay? Customers will pay your UPI ID directly, and you will check each payment yourself.')) return;
@@ -427,6 +484,25 @@ document.addEventListener('click', async e => {
     else if (d.act === 'print') print();
     else if (d.act === 'seen') { await api('POST', '/api/orders/seen', {}); if (tab !== 'orders') { tab = 'orders'; frame(); } await refresh(); }
     else if (d.act === 'pause') { await api('POST', '/api/pause', { paused: !orders.paused }); await refresh(); }
+    else if (d.bill) {
+      const bl = orders.bills.find(x => x.pid === d.bill), name = bl.table ? `Table ${bl.table}` : bl.name;
+      if (d.paid && !confirm(`${name}: ${money(bl.total)} paid by ${d.paid === 'upi' ? 'UPI' : 'cash'}? ${d.paid === 'upi' ? 'Check your UPI app first.' : ''}`)) return;
+      if (d.cancelbill && !confirm(`Cancel the bill for ${name}? Nothing on it will be charged.`)) return;
+      b.disabled = true;
+      try { await api('POST', `/api/bills/${d.bill}/${d.paid ? 'close' : d.cancelbill ? 'cancel' : 'reopen'}`, d.paid ? { method: d.paid } : {}); }
+      finally { b.disabled = false; }
+      if (d.paid) toast(`${name} paid. The table is free.`, 'Undo', async () => { await api('POST', `/api/bills/${d.bill}/reopen`, {}).catch(e3 => toast(e3.message)); await refresh(); });
+      else toast(d.cancelbill ? `${name} cancelled` : `${name} is open again`);
+      await refresh();
+    }
+    else if (d.time) {
+      b.disabled = true;
+      try { await api('POST', `/api/orders/${d.time}/time`, d.done ? { done: true } : { minutes: Number(d.minutes) }); }
+      finally { b.disabled = false; }
+      const o = orders.active.find(x => x.pid === d.time) || orders.done.find(x => x.pid === d.time);
+      toast(d.done ? `#${o?.token} is ready` : `#${o?.token}: 5 more minutes`);
+      await refresh();
+    }
     else if (d.act === 'alerton') {
       b.disabled = true;
       b.textContent = 'Turning on…';
