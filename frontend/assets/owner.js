@@ -43,6 +43,9 @@ function submit(form, fn) {
 }
 
 const KINDS = [['bakery', 'Bakery or cake shop'], ['sweets', 'Sweet shop'], ['cafe', 'Café or tea stall'], ['restaurant', 'Restaurant or hotel'], ['fastfood', 'Fast food or snacks'], ['other', 'Other']];
+const SEATED = ['restaurant', 'cafe', 'fastfood'];
+const needTables = (kind, payMode, tables) => !(tables > 0) && (SEATED.includes(kind) || payMode !== 'now');
+const TABLE_TIP = 'You have 0 tables, so customers are not asked for a table number. Set the number of tables you have, then tap Save.';
 const kindOptions = now => (now ? '' : '<option value="">Choose one</option>') + KINDS.map(([k, v]) => `<option value="${k}" ${k === now ? 'selected' : ''}>${v}</option>`).join('');
 
 let plan;
@@ -190,6 +193,7 @@ function drawBills() {
     : `<p><span class="tag ${b.status === 'paid' ? 'ok' : ''}">${b.status === 'paid' ? `Paid by ${b.payMethod === 'upi' ? 'UPI' : 'cash'} at ${time(b.paidAt)}` : 'Cancelled'}</span></p>
       <div class="row"><a class="btn plain" href="/b/${b.pid}" target="_blank">See bill</a><button class="plain" data-bill="${b.pid}" data-reopen="1">Open again</button></div>`}</article>`;
   return `${shop.payMode === 'now' ? '<p class="note">Customers pay when they order. To let them pay at the end, change "How customers pay" in the Shop tab.</p>' : ''}
+    ${needTables(shop.kind, shop.payMode, shop.tables) ? `<p class="note warn">${TABLE_TIP.replace('tap Save', 'tap Save in the Shop tab')}</p>` : ''}
     <div class="row"><a class="btn primary" href="/s/${esc(shop.slug)}?staff=1">New bill</a></div>
     <div class="queue">${open.map(card).join('') || '<p class="soft">No open bills.</p>'}</div>
     ${closed.length ? `<h2>Closed today</h2><div class="queue">${closed.map(card).join('')}</div>` : ''}`;
@@ -431,6 +435,7 @@ function drawShop() {
       <h2 style="margin-top:8px">Payments and bills</h2>
       <label>How customers pay<select name="payMode">${[['now', 'Pay now by UPI (the order reaches you after payment)'], ['later', 'Pay at the counter (orders come straight in, paid at the end)'], ['both', 'Customer chooses']].map(([k, v]) => `<option value="${k}" ${k === s.payMode ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
       <label>Number of tables <small>(0 if you have none. Write a number on each table. Customers type it, and each table gets one bill)</small><input name="tables" type="number" inputmode="numeric" min="0" max="200" required value="${s.tables}"></label>
+      <p id="tabletip" class="note warn" role="status" ${needTables(s.kind, s.payMode, s.tables) ? '' : 'hidden'}>${TABLE_TIP}</p>
       <div class="row"><label class="grow">GST on bills<select name="gstMode">${[['none', 'No GST'], ['included', 'Included in my prices'], ['extra', 'Added on top of my prices']].map(([k, v]) => `<option value="${k}" ${k === s.gstMode ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
         <label class="grow">GST rate<select name="gstRate">${[5, 12, 18].map(r => `<option value="${r}" ${r === s.gstRate ? 'selected' : ''}>${r}%</option>`).join('')}</select></label></div>
       <p class="soft">Most restaurants charge 5% on top. Ask your CA which applies to you.</p>
@@ -444,6 +449,7 @@ function drawShop() {
     <button data-act="logout">Log out</button></div>`;
   const f = $('#details');
   f.upiId.oninput = () => { $('#confirm').hidden = f.upiId.value.trim() === s.upiId; };
+  f.kind.onchange = f.payMode.onchange = f.tables.oninput = () => { $('#tabletip').hidden = !needTables(f.kind.value, f.payMode.value, Number(f.tables.value)); };
   submit(f, async () => { await api('PUT', '/api/shop', { ...Object.fromEntries(new FormData(f)), prepMin: Number(f.prepMin.value), tables: Number(f.tables.value), gstRate: Number(f.gstRate.value) }); await reload(); if (tab === 'shop') drawShop(); toast('Saved'); });
   submit($('#gateway'), async g => {
     const on = !!shop.gateway;
