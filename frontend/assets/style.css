@@ -169,10 +169,6 @@ tr + tr td { border-top: 1px solid var(--line); }
 .brandbar::before { content: ""; position: absolute; inset: 0 0 auto; height: 18px; background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='60' height='34'%3E%3Cpath d='M0 0h30v19a15 15 0 0 1-30 0z' fill='%23ffc53d'/%3E%3Cpath d='M30 0h30v19a15 15 0 0 1-30 0z' fill='%23fff'/%3E%3Cpath d='M0 0h60v5H0z' fill='%233a0f22' opacity='.16'/%3E%3C/svg%3E") 0 0 / auto 18px repeat-x; }
 .brandbar .logo { height: 38px; flex: none; }
 .brandbar > b { min-width: 0; text-align: right; overflow-wrap: anywhere; line-height: 1.2; }
-.brandbar.welcome { flex-direction: column; text-align: center; padding: 54px 24px 28px; }
-.brandbar.welcome::before { height: 34px; background-size: auto 34px; }
-.brandbar.welcome .logo { height: 72px; }
-.brandbar.welcome p { max-width: 26rem; }
 .brandbar.tv { padding: calc(1.5vw + 26px) 3vw 1.5vw; }
 .brandbar.tv h1 { font-size: clamp(1.2rem, 3.4vw, 3rem); min-width: 0; overflow-wrap: anywhere; }
 .brandbar.tv span { display: flex; align-items: center; gap: 1vw; flex: none; font-size: clamp(.8rem, 1.4vw, 1.3rem); }
@@ -226,3 +222,33 @@ tr + tr td { border-top: 1px solid var(--line); }
 }
 .shoplogo { max-height: 64px; max-width: 180px; object-fit: contain; background: repeating-conic-gradient(#f1eef4 0 25%, #fff 0 50%) 0 0 / 16px 16px; border-radius: 6px; padding: 4px; }
 .choice small { font-weight: 400; color: var(--soft); }
+
+/* ---------- the first page: log in or register ---------- */
+.hello { display: grid; min-height: 100vh; min-height: 100dvh; }
+.stage { position: relative; overflow: hidden; isolation: isolate; color: #fff; min-height: 330px;
+  background: radial-gradient(120% 90% at 30% 22%, #e2407f 0%, #c4155a 40%, #820f3f 76%, #4a0c2a 100%); }
+.stage::before { content: ""; position: absolute; inset: 0 0 auto; height: 30px; z-index: 2; background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='60' height='34'%3E%3Cpath d='M0 0h30v19a15 15 0 0 1-30 0z' fill='%23ffc53d'/%3E%3Cpath d='M30 0h30v19a15 15 0 0 1-30 0z' fill='%23fff'/%3E%3Cpath d='M0 0h60v5H0z' fill='%233a0f22' opacity='.16'/%3E%3C/svg%3E") 0 0 / auto 30px repeat-x; }
+.stage .scene { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; transition: opacity .9s ease; touch-action: pan-y; }
+.stage.live .scene { opacity: 1; }
+@media (prefers-reduced-motion: reduce) { .stage .scene { transition: none; } }
+.stage h1 { position: absolute; top: 46px; left: 22px; z-index: 2; pointer-events: none; }
+.stage .logo { height: 40px; }
+.pitch { position: absolute; inset: auto 0 0; z-index: 2; padding: 70px 22px 40px; pointer-events: none; background: linear-gradient(rgba(74,12,42,0), rgba(74,12,42,.6)); }
+.pitch .big { font-size: 1.45rem; font-weight: 800; line-height: 1.1; letter-spacing: -.01em; text-shadow: 0 2px 14px rgba(58,15,34,.35); }
+.pitch p:not(.big), .pitch ul { display: none; }
+.side { position: relative; z-index: 3; margin-top: -22px; background: var(--bg); border-radius: 22px 22px 0 0; padding: 26px 16px 40px; display: flex; justify-content: center; }
+.formbox { width: 100%; max-width: 420px; }
+.formbox h2 { font-size: 1.5rem; line-height: 1.2; }
+.formbox .card { padding: 18px; border-radius: 16px; box-shadow: 0 12px 32px rgba(58,15,34,.08); }
+@media (min-width: 900px) {
+  .hello { grid-template-columns: minmax(0, 1.2fr) minmax(420px, 1fr); }
+  .stage { position: sticky; top: 0; height: 100vh; height: 100dvh; }
+  .stage h1 { top: 60px; left: 44px; }
+  .stage .logo { height: 54px; }
+  .pitch { padding: 90px 44px 46px; }
+  .pitch .big { font-size: clamp(2rem, 3.2vw, 2.8rem); }
+  .pitch p:not(.big) { display: block; max-width: 30rem; margin-top: 10px; font-size: 1.05rem; opacity: .92; }
+  .pitch ul { display: flex; flex-wrap: wrap; gap: 8px; list-style: none; padding: 0; margin: 16px 0 0; }
+  .pitch li { padding: 6px 13px; border-radius: 999px; font-size: .88rem; font-weight: 600; background: rgba(255,255,255,.14); border: 1px solid rgba(255,255,255,.28); }
+  .side { margin: 0; border-radius: 0; align-items: center; padding: 48px 40px; }
+}

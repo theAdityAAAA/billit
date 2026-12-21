@@ -6,10 +6,22 @@ const params = new URLSearchParams(location.search);
 let shop, menu, links, tab = 'orders', orders = null, ordersKey = '', view = params.get('view') || 'now', report = { span: 1, day: '' };
 
 // ---------- log in and register ----------
+let stopHero;
 function welcome(mode = 'register') {
   const reg = mode === 'register';
-  $('#app').innerHTML = `<header class="brandbar welcome"><h1><img class="logo" src="/logo-on-pink.svg" alt="Billit"></h1>
-    <p>${reg ? 'Let customers scan, order and pay from their own phone. Set up your shop here.' : 'Log in to your shop.'}</p></header><div class="wrap stack" style="max-width:440px">
+  // The picture side stays put when switching between log in and register, so its 3D scene doesn't restart.
+  if (!$('#app .hello')) {
+    stopHero?.();
+    $('#app').innerHTML = `<div class="hello"><section class="stage">
+      <h1><img class="logo" src="/logo-on-pink.svg" alt="Billit"></h1>
+      <div class="pitch"><p class="big">Scan. Order. Pay.</p><p>Customers order from their own phone at the table, and every order reaches yours.</p>
+      <ul><li>No app to install</li><li>3 months free</li><li>Then ₹105 a month</li></ul></div></section><main class="side" id="side"></main></div>`;
+    const stage = $('.stage');
+    // Loaded after the form is on screen, so a slow network never holds up logging in.
+    setTimeout(() => import('./hero.js').then(m => { if (stage.isConnected && m.canShow()) stopHero = m.startHero(stage); }).catch(() => {}), 60);
+  }
+  $('#side').innerHTML = `<div class="formbox stack"><div><h2>${reg ? 'Set up your shop' : 'Welcome back'}</h2>
+    <p class="soft">${reg ? 'Let customers scan, order and pay from their own phone.' : 'Log in to your shop.'}</p></div>
     <form class="card stack">
       ${reg ? `<label>Shop name<input name="name" required maxlength="60" autocomplete="organization"></label>
       <label>What kind of shop?<select name="kind" required>${kindOptions('')}</select></label>
