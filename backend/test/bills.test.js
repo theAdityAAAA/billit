@@ -65,10 +65,17 @@ test('a table bill: the first order waits to be accepted, more food goes straigh
   assert.equal(l.active.find(o => o.pid === more.pid).status, 'open');
   assert.ok(l.active.find(o => o.pid === more.pid).readyAt > Date.now());
   // Another phone types table 5: same bill, but staff check it first, since anyone can type a number.
-  const second = (await order([line(roti)], 30, { table: 5, device: 'phone2', name: 'Ravi' })).data;
-  assert.equal(second.bill, first.bill);
-  assert.equal((await list()).active.find(o => o.pid === second.pid).status, 'new');
+  // Until staff accept, that phone is not shown the table's bill, so a stranger learns nothing about table 5.
+  const ravi = { table: 5, device: 'phone2', name: 'Ravi', clientKey: 'ravi1' };
+  const second = (await order([line(roti)], 30, ravi)).data;
+  assert.equal(second.bill, null);
+  assert.equal((await order([line(roti)], 30, ravi)).data.bill, null);      // sending it again does not show it either
+  assert.equal((await guest('GET', '/api/o/' + second.pid)).data.billPid, null);
+  const waiting = (await list()).active.find(o => o.pid === second.pid);
+  assert.deepEqual([waiting.status, waiting.billId], ['new', (await list()).bills.find(b => b.pid === first.bill).id]);
   assert.equal((await move(second.pid, 'new', 'open')).status, 200);
+  assert.equal((await guest('GET', '/api/o/' + second.pid)).data.billPid, first.bill);      // accepted: now it is their bill too
+  assert.equal((await guest('GET', '/api/o/' + first.pid)).data.billPid, first.bill);
   const v = await bill(first.bill);
   assert.deepEqual([v.bill.table, v.orders.length, v.total, v.tax, v.upi.link.includes('am=300.00')], [5, 3, 30000, 0, true]);
   const shown = (await list()).bills.find(b => b.pid === first.bill);
@@ -182,4 +189,28 @@ test('one phone cannot flood a shop with bills', async () => {
   assert.deepEqual(codes, [200, 200, 429]);
   assert.equal((await guest('POST', '/api/b/nothing/claim', {})).status, 404);
   assert.equal((await guest('POST', `/api/bills/x/close`, { method: 'cash' })).status, 401);
+});
+
+test('a whole category can be renamed, joined with another, or sold out, only by its own shop', async () => {
+  const cat = c => owner('GET', '/api/me').then(r => r.data.menu.filter(i => i.category === c).map(i => i.name));
+  const soup = (await owner('POST', '/api/items', { category: 'Soups', name: 'Tomato Soup', variants: [{ label: '', price: 90 }] })).data.id;
+  // Another shop, a logged-out visitor, and names that are not on the menu are all turned away.
+  assert.equal((await other('POST', '/api/categories/rename', { category: 'Soups', to: 'Hacked' })).status, 404);
+  assert.equal((await other('POST', '/api/categories/available', { category: 'Soups', available: false })).status, 404);
+  assert.equal((await guest('POST', '/api/categories/rename', { category: 'Soups', to: 'Hacked' })).status, 401);
+  assert.equal((await owner('POST', '/api/categories/rename', { category: 'Nope', to: 'X' })).status, 404);
+  assert.equal((await owner('POST', '/api/categories/rename', { category: 'Soups', to: '' })).status, 400);
+  assert.equal((await owner('POST', '/api/categories/rename', { category: 'Soups', to: 'x'.repeat(41) })).status, 400);
+  assert.equal((await owner('POST', '/api/categories/rename', { category: ['Soups'], to: 'X' })).status, 400);
+  assert.deepEqual(await cat('Soups'), ['Tomato Soup']);
+  // Sold out: customers cannot order it. Back on: they can.
+  assert.equal((await owner('POST', '/api/categories/available', { category: 'Soups', available: false })).status, 200);
+  assert.equal((await order([line(soup)], 90)).status, 409);
+  assert.equal((await owner('POST', '/api/categories/available', { category: 'Soups', available: true })).status, 200);
+  assert.equal((await order([line(soup)], 90, { device: 'soupfan' })).status, 200);
+  // Renaming to an existing category puts both together.
+  assert.equal((await owner('POST', '/api/categories/rename', { category: 'Soups', to: 'Main' })).status, 200);
+  assert.deepEqual((await cat('Main')).sort(), ['Dal Tadka', 'Tomato Soup']);
+  assert.deepEqual(await cat('Soups'), []);
+  assert.equal((await other('GET', '/api/me')).data.menu.length, 0);
 });

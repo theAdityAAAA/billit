@@ -58,7 +58,7 @@ function frame() {
   $('#sitefoot')?.remove();      // only for visitors who are not logged in
   $('#app').innerHTML = `<header class="brandbar noprint"><img class="logo" src="/logo-on-pink.svg" alt="Billit"><b>${esc(shop.name)}</b></header><nav class="tabs noprint">${Object.entries(TABS).map(([k, v]) => `<button data-tab="${k}" aria-current="${k === tab}">${v}</button>`).join('')}</nav>
     <p id="offline" class="note warn noprint" style="margin:10px 16px 0" hidden>No internet. Orders are not updating.</p>
-    <div id="alert" class="noprint" style="margin:10px 16px 0"></div><main id="main" class="wrap ${tab === 'orders' ? 'wide' : ''}"></main>`;
+    <div id="alert" class="noprint" style="margin:10px 16px 0"></div><main id="main" class="wrap ${['orders', 'menu'].includes(tab) ? 'wide' : ''}"></main>`;
   if (plan.locked && ['menu', 'qr', 'reports'].includes(tab)) drawLocked();
   else ({ orders: drawOrders, menu: drawMenu, qr: drawQr, reports: drawReports, shop: drawShop })[tab]();
   drawAlert();
@@ -231,24 +231,77 @@ async function move(pid, from, to, undoable = true) {
 }
 
 // ---------- menu ----------
+// One column for each category. On a phone the columns sit side by side and are swiped through.
+let menuCats = [], menuFind = '';
+const priceText = vs => {
+  const ps = vs.map(v => v.price), lo = Math.min(...ps), hi = Math.max(...ps);
+  return lo === hi ? money(lo) : `${money(lo)}–${money(hi)}`;
+};
 function drawMenu() {
-  const cats = [...new Set(menu.map(i => i.category))];
-  $('#main').innerHTML = `<div class="stack"><div class="row between"><h1>Menu</h1><div class="row"><button class="${menu.length ? '' : 'primary'}" data-act="import">Add whole menu</button><button class="${menu.length ? 'primary' : ''}" data-act="additem">Add item</button></div></div>
-    ${menu.length ? '' : '<p class="card">Add your whole menu from a photo or a list, or add items one by one. Then open the QR code tab.</p>'}
-    ${cats.map(c => `<section class="stack"><h2>${esc(c)}</h2>${menu.filter(i => i.category === c).map(i => `<div class="card item">
-      ${i.photo ? `<img src="${esc(i.photo)}" alt="">` : ''}<div class="grow"><h3>${esc(i.name)} ${dietTag(i.diet)}</h3>
-      <p class="num">${i.variants.map(v => `${v.label ? esc(v.label) + ' ' : ''}${money(v.price)}`).join(' · ')}</p>
-      ${i.leadHours ? `<p class="soft">Ready in ${i.leadHours} hours</p>` : ''}
-      <div class="row between"><label class="check"><input type="checkbox" data-avail="${i.id}" ${i.available ? 'checked' : ''}> Available</label>
-      <span><button class="plain" data-edit="${i.id}">Edit</button><button class="plain danger" data-del="${i.id}">Delete</button></span></div></div></div>`).join('')}</section>`).join('')}</div>`;
+  const old = $('.board'), keep = old && { x: old.scrollLeft, y: scrollY };
+  const cats = menuCats = [...new Set(menu.map(i => i.category))], off = menu.filter(i => !i.available).length;
+  const row = i => `<li class="mrow ${i.available ? '' : 'out'}" data-find="${esc(`${i.name} ${i.category}`.toLowerCase())}">
+      <label class="sw"><input type="checkbox" data-avail="${i.id}" aria-label="${esc(i.name)} available" ${i.available ? 'checked' : ''}></label>
+      <button class="mbtn" data-edit="${i.id}" aria-label="Edit ${esc(i.name)}">${i.photo ? `<img src="${esc(i.photo)}" alt="" loading="lazy">` : ''}
+        <span class="grow"><span class="nm">${esc(i.name)}</span> ${dietTag(i.diet)}${i.available ? '' : ' <span class="tag bad">Sold out</span>'}
+          ${i.leadHours ? `<small class="soft">Needs ${i.leadHours} h notice</small>` : ''}</span>
+        <span class="num">${priceText(i.variants)}${i.variants.length > 1 ? `<small class="soft">${i.variants.length} sizes</small>` : ''}</span></button></li>`;
+  const col = (c, n) => {
+    const list = menu.filter(i => i.category === c), allOff = list.every(i => !i.available);
+    return `<section class="col" data-col="${n}"><header><h2>${esc(c)}</h2><span class="soft">${list.length}</span></header>
+      <div class="colbar"><button class="plain" data-cat="${n}" data-catact="add">+ Add</button><button class="plain" data-cat="${n}" data-catact="rename">Rename</button>
+        <button class="plain" data-cat="${n}" data-catact="${allOff ? 'on' : 'off'}">${allOff ? 'Turn all on' : 'All sold out'}</button></div>
+      <ul>${list.map(row).join('')}</ul></section>`;
+  };
+  $('#main').innerHTML = `<div class="stack"><div class="row between"><div><h1>Menu</h1>${menu.length ? `<p class="soft">${menu.length} item${menu.length > 1 ? 's' : ''} in ${cats.length} categor${cats.length > 1 ? 'ies' : 'y'}${off ? `, ${off} sold out` : ''}. Tap an item to change it. The box turns it on or off.</p>` : ''}</div>
+      <div class="row"><button class="${menu.length ? '' : 'primary'}" data-act="import">Add whole menu</button><button class="${menu.length ? 'primary' : ''}" data-act="additem">Add item</button></div></div>
+    ${menu.length ? `<input type="search" id="find" placeholder="Find an item" aria-label="Find an item" maxlength="60" value="${esc(menuFind)}">
+      ${cats.length > 1 ? `<nav class="cats jump" aria-label="Go to a category">${cats.map((c, n) => `<button data-jump="${n}">${esc(c)}</button>`).join('')}</nav>` : ''}
+      <p class="soft" id="nofind" hidden>No item matches. Check the spelling, or add it with Add item.</p>
+      <div class="board">${cats.map(col).join('')}<button class="col newcol" data-act="newcat">+ New category</button></div>`
+    : '<p class="card">Add your whole menu from a photo or a list, or add items one by one. Then open the QR code tab.</p>'}</div>`;
+  const find = $('#find');
+  if (find) { find.oninput = () => { menuFind = find.value; findItems(); }; findItems(); }
+  if (keep) { $('.board') && ($('.board').scrollLeft = keep.x); scrollTo(0, keep.y); }
+}
+function findItems() {
+  const q = menuFind.trim().toLowerCase();
+  let any = false;
+  for (const c of document.querySelectorAll('.col[data-col]')) {
+    let shown = 0;
+    for (const r of c.querySelectorAll('.mrow')) { r.hidden = !!q && !r.dataset.find.includes(q); shown += !r.hidden; }
+    c.hidden = !shown;
+    any ||= !!shown;
+  }
+  $('.newcol').hidden = !!q;
+  $('.jump')?.toggleAttribute('hidden', !!q);
+  $('#nofind').hidden = any;
+}
+function renameCategory(c) {
+  const d = document.createElement('dialog');
+  d.innerHTML = `<form class="stack"><h2>Rename category</h2><label>New name<input name="to" required maxlength="40" value="${esc(c)}"></label>
+    <p class="soft">Use the name of another category to put both together.</p><p class="error" role="alert" hidden></p>
+    <div class="row"><button class="primary grow">Save</button><button type="button" data-close>Cancel</button></div></form>`;
+  document.body.append(d);
+  const f = $('form', d);
+  $('[data-close]', d).onclick = () => d.close();
+  d.onclose = () => d.remove();
+  submit(f, async () => {
+    const to = f.to.value.trim();
+    if (to !== c) { await api('POST', '/api/categories/rename', { category: c, to }); await reload(); toast(`Renamed to ${to}`); }
+    d.close();
+    if (tab === 'menu') drawMenu();
+  });
+  d.showModal();
+  f.to.select();
 }
 
-function itemForm(i) {
+function itemForm(i, category = '', newCategory = false) {
   const d = document.createElement('dialog');
   const row = v => `<div class="row" data-row style="margin-top:6px;flex-wrap:nowrap"><input data-label aria-label="Size" placeholder="Size, like 500 g" maxlength="30" value="${esc(v?.label)}"><input data-price aria-label="Price in rupees" type="number" inputmode="decimal" min="1" step="0.01" required placeholder="₹ price" value="${v ? v.price / 100 : ''}"></div>`;
   d.innerHTML = `<form class="stack"><h2>${i ? 'Edit item' : 'Add item'}</h2>
     <label>Item name<input name="name" required maxlength="80" value="${esc(i?.name)}"></label>
-    <label>Category<input name="category" required maxlength="40" list="cats" placeholder="Cakes, Pastries…" value="${esc(i?.category)}"></label>
+    <label>Category<input name="category" required maxlength="40" list="cats" placeholder="Cakes, Pastries…" value="${esc(i?.category ?? category)}"></label>
     <datalist id="cats">${[...new Set(menu.map(x => x.category))].map(c => `<option value="${esc(c)}">`).join('')}</datalist>
     <div><label>Price <small>(leave size empty if there is only one)</small></label><div id="rows">${(i?.variants || [null]).map(row).join('')}</div>
       <button type="button" class="plain" id="more">Add another size</button><p class="soft">To remove a size, clear its price and size.</p></div>
@@ -258,9 +311,17 @@ function itemForm(i) {
     <label class="check"><input type="checkbox" name="allowNote" ${i?.allowNote ? 'checked' : ''}> Let customers write a message, like on a cake</label>
     <label>Photo <small>(optional)</small><input name="photo" type="file" accept="image/*"></label>
     <p class="error" role="alert" hidden></p>
-    <div class="row"><button class="primary grow">Save</button><button type="button" data-close>Cancel</button></div></form>`;
+    <div class="row"><button class="primary grow">Save</button><button type="button" data-close>Cancel</button></div>
+    ${i ? '<button type="button" class="plain danger" data-delitem>Delete this item</button>' : ''}</form>`;
   document.body.append(d);
   const f = $('form', d);
+  if (i) {
+    $('[data-delitem]', d).onclick = async () => {
+      if (!confirm(`Delete ${i.name} from your menu?`)) return;
+      try { await api('DELETE', `/api/items/${i.id}`, {}); await reload(); d.close(); if (tab === 'menu') drawMenu(); toast(`${i.name} deleted`); }
+      catch (e) { toast(e.message); }
+    };
+  }
   f.diet.value = i?.diet || '';
   $('#more', d).onclick = () => $('#rows', d).insertAdjacentHTML('beforeend', row());
   // An emptied size row is being removed, so its price is no longer needed.
@@ -284,6 +345,7 @@ function itemForm(i) {
     toast('Saved');
   });
   d.showModal();
+  if (newCategory) { f.category.focus(); f.category.placeholder = 'Name of the new category'; }
 }
 
 async function shrink(file, size = 800) {
@@ -482,10 +544,23 @@ document.addEventListener('click', async e => {
       await move(d.pid, d.from, d.to);
       b.disabled = false;
     } else if (d.edit) itemForm(menu.find(i => i.id === Number(d.edit)));
-    else if (d.del) {
-      const i = menu.find(x => x.id === Number(d.del));
-      if (confirm(`Delete ${i.name}?`)) { await api('DELETE', `/api/items/${i.id}`, {}); await reload(); if (tab === 'menu') drawMenu(); }
-    } else if (d.act === 'additem') itemForm();
+    else if (d.jump) $(`[data-col="${Number(d.jump)}"]`)?.scrollIntoView({ behavior: 'smooth', block: 'start', inline: 'start' });
+    else if (d.catact) {
+      const c = menuCats[Number(d.cat)], n = menu.filter(i => i.category === c).length;
+      if (c === undefined) return;
+      if (d.catact === 'add') itemForm(null, c);
+      else if (d.catact === 'rename') renameCategory(c);
+      else {
+        const on = d.catact === 'on';
+        if (!on && !confirm(`Mark all ${n} items in ${c} as sold out? Customers cannot order them until you turn them on again.`)) return;
+        b.disabled = true;
+        try { await api('POST', '/api/categories/available', { category: c, available: on }); } finally { b.disabled = false; }
+        await reload();
+        drawMenu();
+        toast(on ? `${c} is back on the menu` : `${c} is sold out`);
+      }
+    } else if (d.act === 'newcat') itemForm(null, '', true);
+    else if (d.act === 'additem') itemForm();
     else if (d.act === 'import') importMenu();
     else if (d.act === 'print') print();
     else if (d.act === 'seen') { await api('POST', '/api/orders/seen', {}); if (tab !== 'orders') { tab = 'orders'; frame(); } await refresh(); }
@@ -524,7 +599,7 @@ document.addEventListener('click', async e => {
 document.addEventListener('change', async e => {
   const id = e.target.dataset.avail;
   if (!id) return;
-  try { await api('POST', `/api/items/${id}/available`, { available: e.target.checked }); await reload(); }
+  try { await api('POST', `/api/items/${id}/available`, { available: e.target.checked }); await reload(); if (tab === 'menu') drawMenu(); }
   catch (e2) { e.target.checked = !e.target.checked; toast(e2.message); }
 });
 

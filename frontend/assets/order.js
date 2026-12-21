@@ -72,7 +72,8 @@ function render(d) {
     ${o.status === 'paid' && ready ? '<div class="note ok" role="status"><h2>Your order should be ready</h2><p>Please go to the counter and show this number.</p></div>' : ''}
     ${o.status === 'paid' && !ready ? `<p class="soft center">${o.pickupAt ? 'We will keep it ready for you.' : 'The shop may need a few more minutes when it is busy. This page updates by itself.'}</p>` : ''}
     ${title ? `<div class="note" role="status"><h2>${title}</h2><p>${text}</p></div>` : ''}
-    ${o.status === 'new' ? payBlock(d) : ''}
+    ${o.status === 'new' && o.payMethod === 'later' ? `<div class="note" role="status"><h2>Waiting for the staff</h2><p>Your order goes to the kitchen once the staff accept it${o.table ? ` for Table ${esc(o.table)}` : ''}. Then this page opens your bill.</p><p class="soft">Taking long? Show this number to the staff.</p></div>` : ''}
+    ${o.status === 'new' && o.payMethod !== 'later' ? payBlock(d) : ''}
     ${o.status === 'expired' ? `<div class="card stack"><h2>This order expired</h2><p>It was not paid in time.</p>
       <button class="full" data-act="${d.auto ? 'check' : 'claim'}">I already paid</button><a class="btn full" href="/s/${esc(shop.slug)}">Order again</a></div>` : ''}
     <div class="card"><table>${o.lines.map(l => `<tr><td style="width:58px">${draw(l.name, l.category)}</td><td>${lineText(l)}${l.note ? `<br><span class="soft pre">“${esc(l.note)}”</span>` : ''}</td><td class="r num">${money(l.price * l.qty)}</td></tr>`).join('')}
@@ -100,6 +101,12 @@ setInterval(countdown, 1000);
 async function refresh() {
   try {
     const d = await api('GET', `/api/o/${pid}`);
+    // Accepted onto a table's bill: from now on the bill is this phone's page.
+    if (d.billPid && d.order.payMethod === 'later') {
+      try { localStorage.setItem(`bill:${d.shop.slug}`, JSON.stringify(d.billPid)); } catch {}
+      location.replace(`/b/${d.billPid}`);
+      return;
+    }
     if (d.msLeft !== null) deadline = Date.now() + d.msLeft;
     const before = readyBy;
     readyBy = d.readyIn === null ? 0 : Date.now() + d.readyIn;

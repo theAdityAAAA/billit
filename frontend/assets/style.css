@@ -191,3 +191,27 @@ tr + tr td { border-top: 1px solid var(--line); }
 .sitefoot { text-align: center; color: var(--soft); font-size: .92rem; padding: 18px 16px 30px; }
 .sitefoot nav { display: flex; flex-wrap: wrap; justify-content: center; }
 .sitefoot a { padding: 11px 10px; }
+
+/* owner menu: one column for each category */
+.board { columns: 270px; column-gap: 14px; }
+.col { break-inside: avoid; display: block; width: 100%; margin: 0 0 14px; background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 8px 10px 4px; }
+.col header { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; padding: 4px 4px 6px; border-bottom: 2px solid var(--brand); }
+.col h2 { font-size: 1.05rem; overflow-wrap: anywhere; }
+.colbar { display: flex; flex-wrap: wrap; margin: 0 -6px; }
+.colbar .plain { font-size: .88rem; min-height: 40px; padding: 6px; }
+.col ul { list-style: none; margin: 0; padding: 0; }
+.mrow { display: flex; align-items: center; border-top: 1px solid var(--line); }
+.sw { display: flex; padding: 12px 8px 12px 2px; cursor: pointer; }
+.mbtn { flex: 1; min-width: 0; justify-content: flex-start; gap: 8px; border: 0; background: none; padding: 7px 4px; min-height: 50px; text-align: left; font-weight: 400; }
+.mbtn:hover { background: var(--brand-soft); }
+.mbtn img { width: 38px; height: 38px; border-radius: 7px; object-fit: cover; flex: none; }
+.mbtn .nm { font-weight: 600; overflow-wrap: anywhere; }
+.mbtn small { display: block; }
+.mbtn .num { font-weight: 600; white-space: nowrap; text-align: right; }
+.mrow.out .nm, .mrow.out .num, .mrow.out img { opacity: .55; }
+.newcol { border-style: dashed; color: var(--brand); min-height: 90px; justify-content: center; }
+.jump { position: static; }
+@media (max-width: 699px) {
+  .board { columns: auto; display: flex; align-items: flex-start; gap: 12px; overflow-x: auto; scroll-snap-type: x mandatory; margin-inline: -16px; padding: 0 16px 8px; scroll-padding-inline: 16px; }
+  .col { flex: 0 0 86%; margin: 0; scroll-snap-align: start; }
+}

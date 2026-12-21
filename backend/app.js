@@ -343,7 +343,10 @@ async function placeOrder(ctx, shop) {
 
   // Same key means a double tap, or a retry after a bad connection: return the first order.
   const clientKey = str(b.clientKey, 60, 'Order key');
-  const existing = () => get('SELECT o.pid, o.token, b.pid AS bill FROM orders o LEFT JOIN bills b ON b.id=o.bill_id WHERE o.shop_id=? AND o.client_key=?', shop.id, clientKey);
+  const existing = async () => {
+    const o = await get('SELECT o.pid, o.token, o.status, o.device, b.pid AS bill, b.device AS starter FROM orders o LEFT JOIN bills b ON b.id=o.bill_id WHERE o.shop_id=? AND o.client_key=?', shop.id, clientKey);
+    return o && { pid: o.pid, token: o.token, bill: seesBill(o, { pid: o.bill, device: o.starter }) };
+  };
   const dup = await existing();
   if (dup) return dup;
 
@@ -439,7 +442,7 @@ async function placeOrder(ctx, shop) {
         pid, clientKey, shop.id, token, name, phone, device, JSON.stringify(lines), total, payMethod, status, pickupAt,
         status === 'paid' ? now : null, later && !staff ? now : null, staff ? 1 : 0, now, now,
         cooking ? readyAfterPay({ pickup_at: pickupAt }, shop, now) : null, bill?.id ?? null, bill?.table_no ?? table, tax, gstOf(shop));
-      return { pid, token, bill: bill?.pid || null };
+      return { pid, token, bill: seesBill({ status, device }, bill) };
     });
   } catch (e) {
     // The same order arrived twice at the same moment. The number it took was given back.
@@ -449,6 +452,10 @@ async function placeOrder(ctx, shop) {
   if (later && !staff) await push.alertShop(shop.id);      // nothing to pay first, so the shop hears now
   return out;
 }
+
+// A phone sees a table's bill only if it started the bill or staff accepted its order. So typing another table's number shows
+// nothing about that table: the order just waits for staff, and is cancelled if nobody at that table ordered it.
+const seesBill = (o, bill) => (bill?.pid && (bill.device === o.device || ['open', 'paid'].includes(o.status)) ? bill.pid : null);
 
 async function reportFor(shop, day, span) {
   const end = dayStart(day) + DAY, start = end - span * DAY;
@@ -794,6 +801,22 @@ on('PUT', '/api/items/:id', async ctx => {
   return { id: i.id };
 });
 on('POST', '/api/items/:id/available', async ctx => { await run('UPDATE items SET available=? WHERE id=?', ctx.body.available ? 1 : 0, (await myItem(ctx)).id); return OK; });
+// A whole category at once: rename it (an existing name joins the two), or mark every item in it sold out or back on.
+const myCategory = async (ctx, s) => {
+  const name = str(ctx.body.category, 40, 'Category');
+  const { n } = await get('SELECT COUNT(*)::int AS n FROM items WHERE shop_id=? AND category=? AND deleted=0', s.id, name);
+  return n ? name : fail(404, 'That category is not on your menu');
+};
+on('POST', '/api/categories/rename', async ctx => {
+  const s = await openOwner(ctx), from = await myCategory(ctx, s), to = str(ctx.body.to, 40, 'New name');
+  await run('UPDATE items SET category=? WHERE shop_id=? AND category=? AND deleted=0', to, s.id, from);
+  return OK;
+});
+on('POST', '/api/categories/available', async ctx => {
+  const s = await openOwner(ctx), name = await myCategory(ctx, s);
+  await run('UPDATE items SET available=? WHERE shop_id=? AND category=? AND deleted=0', ctx.body.available ? 1 : 0, s.id, name);
+  return OK;
+});
 on('DELETE', '/api/items/:id', async ctx => {
   const i = await myItem(ctx);
   await run("UPDATE items SET deleted=1, photo='' WHERE id=?", i.id);
@@ -916,10 +939,11 @@ on('GET', '/api/o/:pid', async ctx => {
   let o = await orderByPid(ctx.params.pid);
   const s = await shopById(o.shop_id);
   if (await check(o, s, gapFor(o))) o = await orderByPid(o.pid);
-  const { phone, seen, ...order } = orderOut(o);
+  const { phone, seen, billId, ...order } = orderOut(o);
+  const bill = o.bill_id && await get('SELECT pid, device FROM bills WHERE id=?', o.bill_id);
   const payable = o.status === 'new' && o.pay_method === 'upi' && !s.blocked;
   return {
-    order, shop: { ...publicShop(s), gstin: s.gstin, fssai: s.fssai },
+    order, shop: { ...publicShop(s), gstin: s.gstin, fssai: s.fssai }, billPid: seesBill(o, bill),
     msLeft: o.status !== 'new' || o.claimed_at ? null : Math.max(0, o.created_at + PAY_WITHIN - Date.now()),
     readyIn: ['paid', 'open'].includes(o.status) && o.ready_at ? Math.max(0, o.ready_at - Date.now()) : null,      // counted here, so a wrong phone clock doesn't matter
     auto: !!s.gateway_key && { test: isTest(s), open: payable && !o.claimed_at },
