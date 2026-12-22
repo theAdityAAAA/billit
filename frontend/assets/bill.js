@@ -1,4 +1,5 @@
 import { $, esc, money, api, lastPath, when, lineText } from './common.js';
+import { printOrder } from './receipt.js';
 
 const PAID = ['paid', 'preparing', 'ready', 'collected', 'not_collected'];
 try {
@@ -15,7 +16,7 @@ try {
     <p class="center"><b>${PAID.includes(o.status) ? `Paid by ${o.payMethod === 'upi' ? 'UPI' : 'cash'}` : o.status === 'refunded' ? 'REFUNDED' : 'NOT PAID'}</b></p>
     <p class="center">Thank you</p><p class="center">Ordering by <b>Billit</b></p>
     <p class="center noprint" style="margin-top:14px"><button class="primary" id="print">Print or save as PDF</button></p></div>`;
-  $('#print').onclick = () => print();
+  $('#print').onclick = () => printOrder(o, shop);
 } catch (e) {
   $('#app').innerHTML = `<div class="wrap"><p class="card">${esc(e.message)}</p></div>`;
 }

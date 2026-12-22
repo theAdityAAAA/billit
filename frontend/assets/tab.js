@@ -1,6 +1,7 @@
 // The customer's bill when they pay at the end: every order on it, the total with GST, and how to pay.
 import { $, esc, money, api, toast, poll, beep, lastPath, when, lineText, shopTitle, applyLook } from './common.js';
 import { phone, APPS, appLink } from './upi.js';
+import { printBill } from './receipt.js';
 
 const pid = lastPath();
 let shown = '', data = null, readyAt = {};
@@ -80,7 +81,7 @@ async function refresh() {
 document.addEventListener('click', async e => {
   const b = e.target.closest('button');
   if (!b) return;
-  if (b.dataset.act === 'print') return print();
+  if (b.dataset.act === 'print') { try { printBill(data); } catch (e2) { toast(e2.message); } return; }
   b.disabled = true;
   try {
     if (b.dataset.cancel) {

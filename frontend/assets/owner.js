@@ -1,6 +1,7 @@
 import { $, esc, money, api, toast, poll, beep, soundOn, when, time, lineText, dietTag } from './common.js';
 import * as alerts from './alerts.js';
 import { parseMenu, parsePrices, showPrices } from './menu-text.js';
+import { printBill, printOrder, printTest, printer, setPrinter, clearReceipt } from './receipt.js';
 
 const params = new URLSearchParams(location.search);
 let me, shop, menu, links, tab = 'orders', orders = null, ordersKey = '', view = params.get('view') || 'now', report = { span: 1, day: '' };
@@ -179,6 +180,7 @@ function orderCard(o) {
   const onBill = o.payMethod === 'later', billOf = o.billId && orders.bills.find(b => b.id === o.billId);
   const unpaid = !o.claimed && ['new', 'expired', 'cancelled'].includes(o.status), done = !timing && DONE[o.status];
   const canRefund = boss() && !onBill && ['paid', 'preparing', 'ready', 'collected', 'not_collected'].includes(o.status);
+  const printable = !onBill && !o.billId && ['paid', 'preparing', 'ready', 'collected', 'not_collected', 'refunded'].includes(o.status);
   const actions = ACTIONS[onBill ? (o.status === 'new' ? 'accept' : '') : unpaid ? 'unpaid' : timing ? '' : o.status] || [];
   return `<article class="card order ${o.seen ? '' : 'fresh'}">
     <div class="row between"><span class="t num">#${esc(o.token)}</span>${o.table ? `<span class="tag table">Table ${o.table}</span>` : ''}<span class="soft">${time(o.createdAt)}</span></div>
@@ -194,7 +196,7 @@ function orderCard(o) {
     ${['paid', 'open'].includes(o.status) && !timing ? `<div class="row"><button class="plain" data-time="${o.pid}" data-minutes="5">Bring back for 5 min</button></div>` : ''}
     ${o.status === 'open' && view !== 'kitchen' ? `<div class="row"><button class="plain danger" data-pid="${o.pid}" data-from="open" data-to="cancelled">Remove from bill</button></div>` : ''}
     <div class="row" style="margin-top:10px">${actions.map(([to, label, cls]) => `<button class="${cls} grow" data-pid="${o.pid}" data-from="${o.status}" data-to="${to}">${label}</button>`).join('')}</div>
-    ${canRefund && view !== 'kitchen' ? `<div class="row"><a class="btn plain" href="${billOf ? `/b/${billOf.pid}` : `/bill/${o.pid}`}" target="_blank">Bill</a><button class="plain danger" data-pid="${o.pid}" data-from="${o.status}" data-to="refunded">Refunded</button></div>` : ''}
+    ${printable && view !== 'kitchen' ? `<div class="row"><button class="plain" data-printorder="${o.pid}">Print bill</button>${canRefund ? `<button class="plain danger" data-pid="${o.pid}" data-from="${o.status}" data-to="refunded">Refunded</button>` : ''}</div>` : ''}
   </article>`;
 }
 
@@ -206,11 +208,11 @@ function drawBills() {
     <p class="soft">${b.orders} order${b.orders === 1 ? '' : 's'} · since ${time(b.createdAt)}${b.table ? ` · ${esc(b.name)}` : ''}</p>
     ${b.waiting ? '<p><span class="tag warn">An order is waiting to be accepted</span></p>' : ''}
     ${b.claimed ? `<p class="note warn">Customer says they paid ${money(b.total)} by UPI${b.utr ? `, reference ending ${esc(b.utr)}` : ''}. Check your UPI app.</p>` : ''}
-    ${b.status === 'open' ? `<div class="row"><a class="btn grow" href="/s/${esc(shop.slug)}?staff=1&bill=${b.pid}">Add items</a><a class="btn grow" href="/b/${b.pid}" target="_blank">See bill</a></div>
+    ${b.status === 'open' ? `<div class="row"><a class="btn grow" href="/s/${esc(shop.slug)}?staff=1&bill=${b.pid}">Add items</a><button class="grow" data-printbill="${b.pid}">Print bill</button><a class="btn plain" href="/b/${b.pid}" target="_blank">See bill</a></div>
       <div class="row"><button class="primary grow" data-bill="${b.pid}" data-paid="cash">Paid: Cash</button><button class="primary grow" data-bill="${b.pid}" data-paid="upi">Paid: UPI</button></div>
       <button class="plain danger" data-bill="${b.pid}" data-cancelbill="1">Cancel bill</button>`
     : `<p><span class="tag ${b.status === 'paid' ? 'ok' : ''}">${b.status === 'paid' ? `Paid by ${b.payMethod === 'upi' ? 'UPI' : 'cash'} at ${time(b.paidAt)}` : 'Cancelled'}</span></p>
-      <div class="row"><a class="btn plain" href="/b/${b.pid}" target="_blank">See bill</a><button class="plain" data-bill="${b.pid}" data-reopen="1">Open again</button></div>`}</article>`;
+      <div class="row">${b.status === 'paid' ? `<button class="plain" data-printbill="${b.pid}">Print bill</button>` : ''}<a class="btn plain" href="/b/${b.pid}" target="_blank">See bill</a><button class="plain" data-bill="${b.pid}" data-reopen="1">Open again</button></div>`}</article>`;
   return `${shop.payMode === 'now' ? '<p class="note">Customers pay when they order. To let them pay at the end, change "How customers pay" in the Shop tab.</p>' : ''}
     ${needTables(shop.kind, shop.payMode, shop.tables) ? `<p class="note warn">${TABLE_TIP.replace('tap Save', 'tap Save in the Shop tab')}</p>` : ''}
     <div class="row"><a class="btn primary" href="/s/${esc(shop.slug)}?staff=1">New bill</a></div>
@@ -481,6 +483,7 @@ async function drawReports() {
   main.innerHTML = `<div class="stack"><h1>How business is going</h1>
     <div class="row">${[[1, 'Day'], [7, '7 days'], [30, '30 days']].map(([s, l]) => `<button data-span="${s}" class="${s === report.span ? 'primary' : ''}">${l}</button>`).join('')}
       <label class="grow">Up to<input type="date" id="day" value="${r.day}"></label></div>
+    ${r.unbilled.bills ? `<p class="note warn">${money(r.unbilled.total)} is on ${r.unbilled.bills} open bill${r.unbilled.bills > 1 ? 's' : ''} right now. It counts as a sale when you mark the bill paid.</p>` : ''}
     ${r.tips.length ? `<div class="note">${r.tips.map(t => `<p>${esc(t)}</p>`).join('')}</div>` : '<p class="soft">Tips appear here after 5 orders.</p>'}
     <div class="stats">${[['Sales', money(r.total)], ['Orders', r.orders], ['Average bill', money(Math.round(r.average / 100) * 100)], ['New customers', r.customers.fresh], ['Returning', r.customers.returning], ['Refunds', money(r.refunds.total)]]
       .map(([k, v]) => `<div class="card"><span class="soft">${k}</span><b class="num">${v}</b></div>`).join('')}</div>
@@ -531,6 +534,7 @@ const PARTS = [
   ['gst', 'GST and FSSAI', s => (s.gstMode !== 'none' ? 'GST on bills. Your GST stays on while hidden.' : 'GST and licence number on bills.')],
   ['look', 'Menu look and logo', () => 'How customers see your menu.'],
   ['staff', 'Staff logins', () => 'Add and remove staff, in this tab.'],
+  ['printer', 'Bill printer', () => 'Printer settings, in this tab. Print buttons stay.'],
   ['reports', 'Reports', () => 'Sales and top items tab.'],
   ['advance', 'Advance orders', () => 'Orders for another day. Still shown when there are some.'],
   ['unpaid', 'Not paid', () => 'Orders customers did not pay for.'],
@@ -602,10 +606,27 @@ async function loadActivity() {
   } catch (e) { if (box.isConnected) box.innerHTML = `<p class="error">${esc(e.message)}</p>`; }
 }
 
+// ---------- bill printer ----------
+async function printBillOf(pid) {
+  const waiting = printBill(await api('GET', `/api/b/${pid}`));
+  if (waiting) toast(`${waiting} order${waiting > 1 ? 's' : ''} waiting to be accepted ${waiting > 1 ? 'are' : 'is'} not on the printed bill.`);
+}
+// Set on each phone or computer, since only the one at the counter has the printer.
+const printerCard = () => { const p = printer(); return `<div class="card stack" id="printer"><div><h2>Bill printer</h2>
+  <p class="soft">Print bills on a receipt printer connected to this phone or computer. Choose the printer once in the print window, and the browser remembers it.</p></div>
+  <label>Paper width<select data-printer="width"><option value="80" ${p.width === 80 ? 'selected' : ''}>80 mm (3 inch), most counter printers</option><option value="58" ${p.width === 58 ? 'selected' : ''}>58 mm (2 inch), small and Bluetooth printers</option><option value="210" ${p.width === 210 ? 'selected' : ''}>A4, an ordinary office printer</option></select></label>
+  <label class="toggle"><span><b>Print the bill when it is paid</b><small>Only on this phone or computer</small></span><input type="checkbox" role="switch" data-printer="auto" ${p.auto ? 'checked' : ''}></label>
+  <button data-act="testprint">Print a test bill</button>
+  <details><summary>How to connect a printer</summary><ul class="soft">
+    <li><b>Computer:</b> connect the printer by USB or Wi-Fi and install its driver. In the printer's settings, choose the 80 mm or 58 mm roll. In the print window, choose the printer and set Margins to None.</li>
+    <li><b>Android phone or tablet:</b> pair the Bluetooth printer, and install a print service app for it from the Play Store, such as the printer maker's app or RawBT. It then appears in the print window.</li>
+    <li>Print a test bill. If it comes out too wide or too narrow, change the paper width here.</li></ul></details></div>`; };
+
 // A staff member's own page: alerts on their phone, their password, and logging out.
 function drawAccount() {
   $('#main').innerHTML = `<div class="stack"><div class="card stack"><h2>${esc(me.name)}</h2><p>Staff at <b>${esc(shop.name)}</b>. You can accept orders, run bills, add counter orders and mark items sold out. For anything else, ask the shop owner.</p></div>
     ${alertCard()}
+    ${hid('printer') ? '' : printerCard()}
     <form id="pw" class="card stack"><h2>Change your password</h2><label>Current password<input type="password" name="current" required autocomplete="current-password"></label>
       <label>New password<input type="password" name="next" required minlength="8" autocomplete="new-password"></label><p class="error" role="alert" hidden></p><button class="primary">Change password</button></form>
     <button data-act="logout">Log out</button></div>`;
@@ -635,6 +656,7 @@ function drawShop() {
       <p class="error" role="alert" hidden></p><button class="primary">Save</button></form>
     ${hid('look') ? '' : lookCard(s)}
     ${alertCard()}
+    ${hid('printer') ? '' : printerCard()}
     ${hid('staff') ? '' : staffCard()}
     ${hid('razorpay') ? '' : gatewayCard(s)}
     ${activityCard()}
@@ -718,7 +740,7 @@ document.addEventListener('click', async e => {
     } else if (d.act === 'newcat') itemForm(null, '', true);
     else if (d.act === 'additem') itemForm();
     else if (d.act === 'import') importMenu();
-    else if (d.act === 'print') print();
+    else if (d.act === 'print') { clearReceipt(); print(); }
     else if (d.act === 'seen') { await api('POST', '/api/orders/seen', {}); if (tab !== 'orders') { tab = 'orders'; frame(); } await refresh(); }
     else if (d.act === 'pause') { await api('POST', '/api/pause', { paused: !orders.paused }); await refresh(); }
     else if (d.bill) {
@@ -728,6 +750,7 @@ document.addEventListener('click', async e => {
       b.disabled = true;
       try { await api('POST', `/api/bills/${d.bill}/${d.paid ? 'close' : d.cancelbill ? 'cancel' : 'reopen'}`, d.paid ? { method: d.paid } : {}); }
       finally { b.disabled = false; }
+      if (d.paid && printer().auto) await printBillOf(d.bill).catch(e3 => toast(e3.message));
       if (d.paid) toast(`${name} paid. The table is free.`, 'Undo', async () => { await api('POST', `/api/bills/${d.bill}/reopen`, {}).catch(e3 => toast(e3.message)); await refresh(); });
       else toast(d.cancelbill ? `${name} cancelled` : `${name} is open again`);
       await refresh();
@@ -750,6 +773,12 @@ document.addEventListener('click', async e => {
     else if (d.act === 'alerttest') { b.disabled = true; try { await api('POST', '/api/alerts/test', {}); toast('Test alert sent'); } finally { b.disabled = false; } }
     else if (d.act === 'alertlater') { localStorage.setItem(LATER, 1); redrawAlerts(); toast('You can turn on alerts in the Shop tab'); }
     else if (d.act === 'nologo') { if (confirm('Remove your logo?')) { await api('DELETE', '/api/shop/logo', {}); await reload(); drawShop(); toast('Logo removed'); } }
+    else if (d.printbill) { b.disabled = true; try { await printBillOf(d.printbill); } finally { b.disabled = false; } }
+    else if (d.printorder) {
+      const o = orders && [...orders.active, ...orders.done, ...orders.unpaid].find(x => x.pid === d.printorder);
+      if (o) printOrder(o, shop);
+    }
+    else if (d.act === 'testprint') printTest(shop);
     else if (d.act === 'closeadd') { $('#addstaff').reset(); $('.error', $('#addstaff')).hidden = true; $('#addbox').open = false; }
     else if (d.staffpw) { const m = staffList.find(x => x.id === Number(d.staffpw)); if (m) staffPassword(m); }
     else if (d.staffdel) {
@@ -788,6 +817,8 @@ async function savePart(box) {
 }
 document.addEventListener('change', async e => {
   if (e.target.dataset.part) { savePart(e.target); return; }
+  const set = e.target.dataset.printer;
+  if (set) { setPrinter(set === 'width' ? { width: Number(e.target.value) } : { auto: e.target.checked }); toast('Saved on this device'); return; }
   const id = e.target.dataset.avail;
   if (!id) return;
   try { await api('POST', `/api/items/${id}/available`, { available: e.target.checked }); await reload(); if (tab === 'menu') drawMenu(); }

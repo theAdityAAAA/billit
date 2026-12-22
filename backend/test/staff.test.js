@@ -237,7 +237,7 @@ test('the owner hides parts of the screen; only known parts, and only the owner'
   assert.equal(r.status, 200);
   assert.deepEqual(r.data.hide, ['razorpay', 'kitchen']);
   assert.deepEqual((await owner('GET', '/api/me')).data.shop.hide, ['razorpay', 'kitchen']);
-  for (const bad of [undefined, 'razorpay', ['menu'], ['razorpay', 'nope'], [1], [['razorpay']], Array(9).fill('gst'), null, {}])
+  for (const bad of [undefined, 'razorpay', ['menu'], ['razorpay', 'nope'], [1], [['razorpay']], Array(10).fill('gst'), null, {}])
     assert.equal((await owner('PUT', '/api/shop/hide', { hide: bad })).status, 400, JSON.stringify(bad));
   assert.deepEqual((await owner('GET', '/api/me')).data.shop.hide, ['razorpay', 'kitchen']);
   // Staff see the same choice, so their order lists match.
@@ -312,6 +312,28 @@ test('a flood of fake table orders stops at 30 waiting, and staff orders still g
   assert.equal((await ravi('POST', `/api/s/${slug}/orders`, { staff: true, clientKey: 'after-flood', name: 'Walk-in', items: [{ id: dal, variant: '', qty: 1 }], expectedTotal: 18000, payMethod: 'cash' })).status, 200);
   await db.run("UPDATE orders SET status='cancelled' WHERE status='new' AND pay_method='later'");
   assert.equal((await order({ table: undefined, clientKey: 'after', device: 'after' })).status, 200);
+});
+
+test('bills carry GST for printing, and reports show what is still on open bills', async () => {
+  const s0 = await owner('PUT', '/api/shop', { name: reg.name, opens: '00:00', closes: '23:59', upiId: reg.upiId, payMode: 'later', tables: 10, gstMode: 'extra', gstRate: 5, gstin: '27ABCDE1234F1Z5' });
+  assert.equal(s0.status, 200);
+  await db.run("UPDATE orders SET status='cancelled' WHERE status IN ('new','open')");
+  await db.run("UPDATE bills SET status='cancelled' WHERE status='open'");
+  const before = (await owner('GET', '/api/reports?span=1&day=')).data;
+  assert.deepEqual(before.unbilled, { total: 0, bills: 0 });
+  const o = (await order({ table: 9, clientKey: 'g1', device: 'gd', expectedTotal: 18900 })).data;
+  assert.equal((await owner('POST', `/api/orders/${o.pid}/status`, { from: 'new', to: 'open' })).status, 200);
+  const view = (await guest('GET', '/api/b/' + o.bill)).data;
+  assert.deepEqual([view.orders[0].tax, view.orders[0].gst, view.total, view.shop.gstin], [900, 'extra:5', 18900, '27ABCDE1234F1Z5']);
+  let r = (await owner('GET', '/api/reports?span=1&day=')).data;
+  assert.deepEqual(r.unbilled, { total: 18900, bills: 1 });
+  assert.equal(r.total, before.total);      // not a sale yet
+  assert.equal((await owner('POST', `/api/bills/${o.bill}/close`, { method: 'cash' })).status, 200);
+  r = (await owner('GET', '/api/reports?span=1&day=')).data;
+  assert.deepEqual(r.unbilled, { total: 0, bills: 0 });
+  assert.equal(r.total, before.total + 18900);
+  assert.equal((await owner('PUT', '/api/shop/hide', { hide: ['printer'] })).data.hide.join(), 'printer');
+  await owner('PUT', '/api/shop/hide', { hide: [] });
 });
 
 test('the admin export has staff but never their passwords', async () => {

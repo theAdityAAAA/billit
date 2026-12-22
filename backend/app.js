@@ -223,7 +223,7 @@ const ownerShop = s => ({
   gateway: s.gateway_key ? { key: s.gateway_key, test: isTest(s), error: !!s.gateway_error } : null, hide: hideOf(s),
 });
 // Parts of the shop's screens the owner can hide. Hiding changes only what is shown; nothing stops working.
-const HIDEABLE = ['razorpay', 'look', 'gst', 'staff', 'reports', 'advance', 'kitchen', 'unpaid'];
+const HIDEABLE = ['razorpay', 'look', 'gst', 'staff', 'printer', 'reports', 'advance', 'kitchen', 'unpaid'];
 const hideOf = s => (s.hide ? s.hide.split(',').filter(k => HIDEABLE.includes(k)) : []);
 const isOpen = s => { const t = istTime(Date.now()); return t >= s.opens && t < s.closes; };
 const publicShop = (s, locked) => ({
@@ -519,12 +519,14 @@ async function reportFor(shop, day, span) {
   const back = Math.max(span, 7) * DAY;
   const sum = 'SELECT COALESCE(SUM(total),0)::bigint AS total, COUNT(*) AS n FROM orders WHERE shop_id=? AND paid_at>=? AND paid_at<? AND status';
   const inRange = `shop_id=? AND paid_at>=? AND paid_at<? AND status IN ${SALE}`;
-  const [rows, prev, refunds, before] = await Promise.all([
+  const [rows, prev, refunds, before, unbilled] = await Promise.all([
     all(`SELECT * FROM orders WHERE ${inRange}`, shop.id, start, end),
     get(`${sum} IN ${SALE}`, shop.id, start - back, cut - back),
     get(`${sum}='refunded'`, shop.id, start, end),
     all(`SELECT DISTINCT device FROM orders WHERE shop_id=? AND paid_at<? AND status IN ${SALE} AND device IN (SELECT device FROM orders WHERE ${inRange} AND device<>'')`,
       shop.id, start, shop.id, start, end),
+    // Accepted onto a table's bill but not paid yet, so not a sale. Shown so the owner doesn't think orders are missing.
+    get("SELECT COALESCE(SUM(o.total),0)::bigint AS total, COUNT(DISTINCT o.bill_id)::int AS bills FROM orders o JOIN bills b ON b.id=o.bill_id WHERE o.shop_id=? AND o.status='open' AND b.status='open'", shop.id),
   ]);
 
   const items = new Map(), cats = new Map(), hours = Array(24).fill(0), pay = { upi: 0, cash: 0 }, devices = new Set();
@@ -556,7 +558,7 @@ async function reportFor(shop, day, span) {
   }
   return {
     day, span, total, orders: rows.length, average: rows.length ? Math.round(total / rows.length) : 0, refunds, pay, hours,
-    topItems, categories, customers: { fresh: devices.size - before.length, returning: before.length }, tips,
+    topItems, categories, customers: { fresh: devices.size - before.length, returning: before.length }, tips, unbilled: { total: Number(unbilled.total), bills: unbilled.bills },
   };
 }
 
@@ -769,7 +771,7 @@ async function billView(bill, s) {
   const payable = bill.status === 'open' && total > 0 && !!s.upi_id && !s.blocked;
   return {
     bill: { pid: bill.pid, table: bill.table_no, name: bill.name, status: bill.status, claimed: !!bill.claimed_at, payMethod: bill.pay_method, paidAt: bill.paid_at, createdAt: bill.created_at },
-    orders: rows.map(o => ({ pid: o.pid, token: o.token, name: o.name, status: o.status, lines: JSON.parse(o.lines), total: o.total, createdAt: o.created_at,
+    orders: rows.map(o => ({ pid: o.pid, token: o.token, name: o.name, status: o.status, lines: JSON.parse(o.lines), total: o.total, tax: o.tax, gst: o.gst, createdAt: o.created_at,
       readyIn: ['paid', 'open'].includes(o.status) && o.ready_at ? Math.max(0, o.ready_at - now) : null })),
     subtotal: total - extra, tax, total, gst: rates.length === 1 ? { mode: rates[0].split(':')[0], rate: Number(rates[0].split(':')[1]) } : rates.length ? { mode: 'mixed' } : null,
     shop: { ...publicShop(s), gstin: s.gstin, fssai: s.fssai },
