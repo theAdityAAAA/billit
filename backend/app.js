@@ -220,8 +220,9 @@ const ownerShop = s => ({
   name: s.name, ownerName: s.owner_name, phone: s.phone, slug: s.slug, address: s.address, upiId: s.upi_id, upiName: s.upi_name,
   gstin: s.gstin, fssai: s.fssai, opens: s.opens, closes: s.closes, paused: !!s.paused, blocked: !!s.blocked, kind: s.shop_type, prepMin: s.prep_min,
   payMode: s.pay_mode, tables: s.table_count, gstMode: s.gst_mode, gstRate: s.gst_rate, look: s.look, logo: logoOf(s),
-  gateway: s.gateway_key ? { key: s.gateway_key, test: isTest(s), error: !!s.gateway_error } : null, hide: hideOf(s),
+  gateway: s.gateway_key ? { key: s.gateway_key, test: isTest(s), error: !!s.gateway_error } : null, hide: hideOf(s), kitchenSkip: skipOf(s),
 });
+const skipOf = s => { try { const v = JSON.parse(s.kitchen_skip || '[]'); return Array.isArray(v) ? v.filter(x => typeof x === 'string') : []; } catch { return []; } };
 // Parts of the shop's screens the owner can hide. Hiding changes only what is shown; nothing stops working.
 const HIDEABLE = ['razorpay', 'look', 'gst', 'staff', 'printer', 'reports', 'advance', 'kitchen', 'unpaid'];
 const hideOf = s => (s.hide ? s.hide.split(',').filter(k => HIDEABLE.includes(k)) : []);
@@ -644,6 +645,14 @@ on('GET', '/api/me', async ctx => {
   return { me, shop: ownerShop(s), plan: planOf(s), menu: await menuOf(s.id), alertKey: await push.publicKey(), shopUrl: `${base}/s/${s.slug}`, boardUrl: `${base}/board/${s.slug}` };
 });
 on('POST', '/api/pause', async ctx => { await run('UPDATE shops SET paused=? WHERE id=?', ctx.body.paused ? 1 : 0, (await member(ctx)).id); return OK; });
+// Which categories are left off kitchen tickets and the kitchen screen. Everything else goes to the kitchen.
+on('PUT', '/api/shop/kitchen', async ctx => {
+  const s = await owner(ctx), list = ctx.body.skip;
+  if (!Array.isArray(list) || list.length > MAX_ITEMS || !list.every(c => typeof c === 'string')) fail(400, 'Choose the categories');
+  const skip = [...new Set(list.map(c => str(c, 40, 'Category')))];
+  await run('UPDATE shops SET kitchen_skip=? WHERE id=?', JSON.stringify(skip), s.id);
+  return { kitchenSkip: skip };
+});
 on('PUT', '/api/shop/hide', async ctx => {
   const s = await owner(ctx), list = ctx.body.hide;
   if (!Array.isArray(list) || list.length > HIDEABLE.length || !list.every(k => HIDEABLE.includes(k))) fail(400, 'Choose what to hide');
@@ -978,6 +987,9 @@ const myCategory = async (ctx, s) => {
 on('POST', '/api/categories/rename', async ctx => {
   const s = await openOwner(ctx), from = await myCategory(ctx, s), to = str(ctx.body.to, 40, 'New name');
   await run('UPDATE items SET category=? WHERE shop_id=? AND category=? AND deleted=0', to, s.id, from);
+  // A renamed category keeps its place: in or out of the kitchen.
+  const skip = skipOf(s);
+  if (skip.includes(from)) await run('UPDATE shops SET kitchen_skip=? WHERE id=?', JSON.stringify([...new Set(skip.map(c => (c === from ? to : c)))]), s.id);
   return OK;
 });
 on('POST', '/api/categories/available', async ctx => {
@@ -1040,7 +1052,7 @@ on('GET', '/api/orders', async ctx => {
     recent(UNPAID),
   ]);
   const bills = await billsOf(s.id, since);
-  return { active: active.map(orderOut), done: done.map(orderOut), unpaid: unpaid.map(orderOut), paused: !!s.paused, blocked: !!s.blocked, gatewayError: !!s.gateway_error, plan: planOf(s), tomorrow: dayStart(istDay(now)) + DAY, now, bills };
+  return { active: active.map(orderOut), done: done.map(orderOut), unpaid: unpaid.map(orderOut), paused: !!s.paused, blocked: !!s.blocked, gatewayError: !!s.gateway_error, plan: planOf(s), tomorrow: dayStart(istDay(now)) + DAY, now, bills, kitchenSkip: skipOf(s) };
 });
 on('POST', '/api/orders/seen', async ctx => { await run('UPDATE orders SET seen=1 WHERE shop_id=? AND seen=0 AND claimed_at IS NOT NULL', (await member(ctx)).id); return OK; });
 on('POST', '/api/orders/:pid/status', async ctx => {

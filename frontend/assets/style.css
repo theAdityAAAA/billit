@@ -283,27 +283,41 @@ div.mbtn { display: flex; align-items: center; }
 @media (max-width: 499px) { .acts li { grid-template-columns: 1fr; } }
 /* Receipts for a thermal printer. Only the receipt prints, at the roll's width, with no page margins or browser headers. */
 #receipt { display: none; }
-@page receipt { margin: 0; }
 @media print {
   html.receipt body { background: #fff; margin: 0; padding: 0; }
   html.receipt body > :not(#receipt) { display: none !important; }
-  html.receipt #receipt { display: block; page: receipt; }
+  html.receipt #receipt { display: block; }
 }
-.rc { width: 72mm; max-width: 100%; box-sizing: border-box; padding: 3mm 1mm 6mm; margin: 0 auto; color: #000; background: #fff; font: 12.5px/1.35 Arial, "Helvetica Neue", sans-serif; text-align: center; overflow-wrap: anywhere; }
+.rc { width: 72mm; max-width: 100%; box-sizing: border-box; padding: 3mm 1mm 6mm; margin: 0 auto; color: #000; background: #fff; font: 13px/1.35 Arial, "Helvetica Neue", sans-serif; text-align: center; overflow-wrap: anywhere; }
 .w58 .rc { width: 48mm; font-size: 11px; }
 .w210 .rc { width: 120mm; font-size: 15px; padding-top: 12mm; }      /* A4, portrait or landscape: a bill-sized block at the top centre */
 .rc * { font-family: inherit; color: #000; background: none; letter-spacing: normal; text-transform: none; }
 .rc h1 { font-size: 1.45em; font-weight: 700; margin: 0 0 2px; line-height: 1.2; }
 .rc p { margin: 1px 0; }
-.rc .rc-big { font-size: 1.3em; font-weight: 700; margin: 3px 0; }
-.rc hr { border: 0; border-top: 1px dashed #000; margin: 6px 0; height: 0; }
+.rc hr { border: 0; border-top: 1.5px solid #000; margin: 5px 0; height: 0; }
 .rc table { width: 100%; border-collapse: collapse; text-align: left; font-size: 1em; margin: 0; }
 .rc th, .rc td { border: 0; padding: 2px 0; vertical-align: top; font-size: 1em; }
 .rc th { font-weight: 700; border-bottom: 1px solid #000; }
 .rc td + td, .rc th + th { padding-left: 4px; white-space: nowrap; }
 .rc .r { text-align: right; }
-.rc small { font-size: .85em; }
 .rc b, .rc strong, .rc th, .rc h1 { font-weight: 700; }
-.rc tr.rc-total td { font-size: 1.25em; font-weight: 700; padding-top: 4px; }
-.rc tr.rc-soft td { font-size: .9em; }
-.rc .by { font-size: .8em; margin-top: 6px; }
+.rc .l { text-align: left; }
+.rc .rc-meta td { padding: 1px 0; }
+.rc .rc-items th { border-bottom: 1.5px solid #000; padding-bottom: 3px; }
+.rc .rc-items td { padding-top: 4px; }
+.rc .rc-items td:first-child { white-space: normal; }
+.rc .rc-items th + th, .rc .rc-items td + td { padding-left: 7px; }
+.w58 .rc .rc-items th:nth-child(3), .w58 .rc .rc-items td:nth-child(3) { display: none; }   /* 58 mm: no room for Price; Qty and Amount stay */
+.rc .rc-sum td { text-align: right; padding: 1px 0; }
+.rc .rc-grand td { font-size: 1.3em; font-weight: 700; padding: 2px 0; }
+.rc .rc-state { font-weight: 700; margin: 3px 0; }
+.rc tr, .rc p, .kt { break-inside: avoid; }   /* a long bill on 297 mm pages never splits a line in half */
+/* kitchen tickets: large, no prices */
+.kts { text-align: left; }
+.kt { text-align: center; }
+.kt table td { font-size: 1.3em; padding: 3px 0; text-align: left; }
+.kt td.kt-qty { white-space: nowrap; padding-right: 6px; font-weight: 700; width: 1%; }
+.kt-head { font-size: .9em; letter-spacing: .1em; }
+.kt-where { font-size: 2em; font-weight: 700; margin: 2px 0; }
+.kt-cut { text-align: center; font-size: .85em; margin: 10px 0; }
+.kt td + td { white-space: normal; padding-left: 0; }

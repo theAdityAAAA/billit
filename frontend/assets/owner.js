@@ -1,7 +1,7 @@
 import { $, esc, money, api, toast, poll, beep, soundOn, when, time, lineText, dietTag } from './common.js';
 import * as alerts from './alerts.js';
 import { parseMenu, parsePrices, showPrices } from './menu-text.js';
-import { printBill, printOrder, printTest, printer, setPrinter, clearReceipt } from './receipt.js';
+import { printBill, printOrder, printTest, printKitchen, printer, setPrinter, clearReceipt } from './receipt.js';
 
 const params = new URLSearchParams(location.search);
 let me, shop, menu, links, tab = 'orders', orders = null, ordersKey = '', view = params.get('view') || 'now', report = { span: 1, day: '' };
@@ -119,11 +119,13 @@ async function refresh() {
     skew = next.now - Date.now();
     if (next.plan.locked !== plan.locked) { plan = next.plan; ordersKey = key; orders = next; frame(); return; }
     plan = next.plan;
+    if (next.kitchenSkip) shop.kitchenSkip = next.kitchenSkip;
     if (key !== ordersKey) {
       ordersKey = key;
       orders = next;
       if (tab === 'orders') drawOrders();
     }
+    kitchenTickets();
     drawAlert();
   } catch (e) {
     if (e.status === 401) { shop = null; welcome('login'); }
@@ -194,6 +196,7 @@ function orderCard(o) {
     ${timing && !advance ? `<div class="timer"><span class="soft">Ready in</span><b class="num" data-until="${o.readyAt}">${mmss(left(o.readyAt))}</b></div>
       <div class="row"><button class="grow" data-time="${o.pid}" data-minutes="5">+5 min</button><button class="primary grow" data-time="${o.pid}" data-done="1">Ready now</button></div>` : ''}
     ${['paid', 'open'].includes(o.status) && !timing ? `<div class="row"><button class="plain" data-time="${o.pid}" data-minutes="5">Bring back for 5 min</button></div>` : ''}
+    ${['paid', 'open'].includes(o.status) && forKitchen(o).length ? `<div class="row"><button class="plain" data-kot="${o.pid}">Kitchen ticket</button></div>` : ''}
     ${o.status === 'open' && view !== 'kitchen' ? `<div class="row"><button class="plain danger" data-pid="${o.pid}" data-from="open" data-to="cancelled">Remove from bill</button></div>` : ''}
     <div class="row" style="margin-top:10px">${actions.map(([to, label, cls]) => `<button class="${cls} grow" data-pid="${o.pid}" data-from="${o.status}" data-to="${to}">${label}</button>`).join('')}</div>
     ${printable && view !== 'kitchen' ? `<div class="row"><button class="plain" data-printorder="${o.pid}">Print bill</button>${canRefund ? `<button class="plain danger" data-pid="${o.pid}" data-from="${o.status}" data-to="refunded">Refunded</button>` : ''}</div>` : ''}
@@ -239,7 +242,7 @@ function drawOrders() {
       <div class="row">${plan.locked ? '' : `<a class="btn" href="/s/${esc(shop.slug)}?staff=1">Add counter order</a>`}<button data-act="pause">${orders.paused ? 'Resume orders' : 'Pause orders'}</button></div></div>
     ${orders.paused ? '<p class="note warn">Orders are paused. Customers can see the menu but cannot order.</p>' : ''}
     ${view === 'now' ? `<div class="queue">${col(shop.payMode === 'now' ? 'Check payment' : 'New', 'new')}${col('Being made', 'paid', 'open')}</div>`
-      : view === 'kitchen' ? `<p class="soft">Keep this open on a screen in the kitchen. New food appears here with its timer.</p><div class="queue kitchen">${now.filter(o => ['paid', 'open'].includes(o.status)).map(orderCard).join('') || '<p class="soft">Nothing to make right now.</p>'}</div>`
+      : view === 'kitchen' ? `<p class="soft">Keep this open on a screen in the kitchen. New food appears here with its timer.${shop.kitchenSkip.length ? ' Drinks and other items made outside the kitchen are not shown.' : ''}</p><div class="queue kitchen">${now.filter(o => ['paid', 'open'].includes(o.status)).map(o => ({ ...o, lines: forKitchen(o) })).filter(o => o.lines.length).map(orderCard).join('') || '<p class="soft">Nothing to make right now.</p>'}</div>`
       : view === 'bills' ? drawBills()
       : `${view === 'unpaid' ? `<p class="note">These customers did not finish paying, so nothing needs to be made. ${shop.gateway ? 'Billit keeps checking them with Razorpay and moves an order to the queue if its payment arrives.' : 'If someone paid but their order is missing, find it here by number or name and check your UPI app first.'}</p>` : ''}<div class="queue">${({ later, done: orders.done, unpaid: orders.unpaid })[view].map(orderCard).join('') || '<p class="soft">Nothing here yet.</p>'}</div>`}</div>`;
 }
@@ -611,16 +614,55 @@ async function printBillOf(pid) {
   const waiting = printBill(await api('GET', `/api/b/${pid}`));
   if (waiting) toast(`${waiting} order${waiting > 1 ? 's' : ''} waiting to be accepted ${waiting > 1 ? 'are' : 'is'} not on the printed bill.`);
 }
+// What the kitchen makes: every line except categories the owner keeps out of the kitchen, like drinks and desserts.
+const forKitchen = o => o.lines.filter(l => !shop.kitchenSkip.includes(l.category));
+// On the phone or computer by the kitchen printer, a ticket prints for each order as soon as it is being made:
+// paid, accepted onto a table's bill, or entered at the counter. Each order prints once on this device.
+const KOT = 'billit-kot-printed';
+const printedKot = () => { try { return JSON.parse(localStorage.getItem(KOT)) || {}; } catch { return {}; } };
+function markKot(pids) {
+  const now = Date.now(), seen = Object.fromEntries(Object.entries(printedKot()).filter(([, t]) => t > now - 2 * 86400e3));
+  for (const pid of pids) seen[pid] = now;
+  localStorage.setItem(KOT, JSON.stringify(seen));
+}
+const cooking = () => (orders?.active || []).filter(o => ['paid', 'open'].includes(o.status) && !(o.pickupAt >= orders.tomorrow));
+function kitchenTickets() {
+  if (!printer().kitchen || !orders) return;
+  const seen = printedKot(), fresh = cooking().filter(o => !seen[o.pid] && (o.pickupAt || o.createdAt > Date.now() + skew - 6 * 3600e3));
+  if (!fresh.length) return;
+  markKot(fresh.map(o => o.pid));      // before printing, so the next refresh can't print them twice
+  printKitchen(fresh.map(o => ({ order: o, lines: forKitchen(o) })).filter(t => t.lines.length));
+}
+
 // Set on each phone or computer, since only the one at the counter has the printer.
 const printerCard = () => { const p = printer(); return `<div class="card stack" id="printer"><div><h2>Bill printer</h2>
   <p class="soft">Print bills on a receipt printer connected to this phone or computer. Choose the printer once in the print window, and the browser remembers it.</p></div>
   <label>Paper width<select data-printer="width"><option value="80" ${p.width === 80 ? 'selected' : ''}>80 mm (3 inch), most counter printers</option><option value="58" ${p.width === 58 ? 'selected' : ''}>58 mm (2 inch), small and Bluetooth printers</option><option value="210" ${p.width === 210 ? 'selected' : ''}>A4, an ordinary office printer</option></select></label>
   <label class="toggle"><span><b>Print the bill when it is paid</b><small>Only on this phone or computer</small></span><input type="checkbox" role="switch" data-printer="auto" ${p.auto ? 'checked' : ''}></label>
+  <label class="toggle"><span><b>Print kitchen tickets for new orders</b><small>Turn on only on the phone or computer by the kitchen printer</small></span><input type="checkbox" role="switch" data-printer="kitchen" ${p.kitchen ? 'checked' : ''}></label>
+  <p class="soft">To print without pressing Print each time, use Chrome on a computer started with kiosk printing. Ask the Billit team to set it up.</p>
   <button data-act="testprint">Print a test bill</button>
   <details><summary>How to connect a printer</summary><ul class="soft">
-    <li><b>Computer:</b> connect the printer by USB or Wi-Fi and install its driver. In the printer's settings, choose the 80 mm or 58 mm roll. In the print window, choose the printer and set Margins to None.</li>
+    <li><b>Computer:</b> connect the printer by USB or Wi-Fi and install its driver. In the print window, choose the printer, then under More settings: Paper size <b>80 x 297 mm</b> (or 58 x 297 mm for a 58 mm roll), not one marked [Margin]; Margins <b>None</b>; Scale <b>Default</b>. The bill prints at the top of the paper and the printer stops after the last line. Chrome remembers these for next time.</li>
     <li><b>Android phone or tablet:</b> pair the Bluetooth printer, and install a print service app for it from the Play Store, such as the printer maker's app or RawBT. It then appears in the print window.</li>
     <li>Print a test bill. If it comes out too wide or too narrow, change the paper width here.</li></ul></details></div>`; };
+
+// The owner chooses which categories the kitchen makes. Saved for the whole shop, so every kitchen screen and printer agrees.
+const kitchenCard = () => { const cats = [...new Set(menu.map(i => i.category))]; return `<div class="card stack" id="kitchencats"><div><h2>Kitchen tickets</h2>
+  <p class="soft">Switch off what is not made in the kitchen, like drinks and desserts. Those stay on the bill but are left off kitchen tickets and the kitchen screen.</p></div>
+  ${cats.length ? `<ul class="parts">${cats.map((c, n) => `<li><label class="toggle"><span><b>${esc(c)}</b><small>${shop.kitchenSkip.includes(c) ? 'Made outside the kitchen' : 'Goes to the kitchen'}</small></span><input type="checkbox" role="switch" data-kitchencat="${n}" ${shop.kitchenSkip.includes(c) ? '' : 'checked'}></label></li>`).join('')}</ul>` : '<p class="soft">Add your menu first.</p>'}</div>`; };
+let kitchenBusy = false;
+async function saveKitchen(box) {
+  if (kitchenBusy) { box.checked = !box.checked; return; }
+  kitchenBusy = true;
+  const cats = [...new Set(menu.map(i => i.category))], all = [...document.querySelectorAll('[data-kitchencat]')];
+  all.forEach(x => { x.disabled = true; });
+  try {
+    ({ kitchenSkip: shop.kitchenSkip } = await api('PUT', '/api/shop/kitchen', { skip: all.filter(x => !x.checked).map(x => cats[Number(x.dataset.kitchencat)]).filter(c => c !== undefined) }));
+    box.closest('label').querySelector('small').textContent = box.checked ? 'Goes to the kitchen' : 'Made outside the kitchen';
+  } catch (e) { box.checked = !box.checked; toast(e.message); }
+  finally { kitchenBusy = false; document.querySelectorAll('[data-kitchencat]').forEach(x => { x.disabled = false; }); }
+}
 
 // A staff member's own page: alerts on their phone, their password, and logging out.
 function drawAccount() {
@@ -657,6 +699,7 @@ function drawShop() {
     ${hid('look') ? '' : lookCard(s)}
     ${alertCard()}
     ${hid('printer') ? '' : printerCard()}
+    ${hid('printer') ? '' : kitchenCard()}
     ${hid('staff') ? '' : staffCard()}
     ${hid('razorpay') ? '' : gatewayCard(s)}
     ${activityCard()}
@@ -779,6 +822,10 @@ document.addEventListener('click', async e => {
       if (o) printOrder(o, shop);
     }
     else if (d.act === 'testprint') printTest(shop);
+    else if (d.kot) {
+      const o = orders?.active.find(x => x.pid === d.kot);
+      if (o) { markKot([o.pid]); printKitchen([{ order: o, lines: forKitchen(o) }], true); }
+    }
     else if (d.act === 'closeadd') { $('#addstaff').reset(); $('.error', $('#addstaff')).hidden = true; $('#addbox').open = false; }
     else if (d.staffpw) { const m = staffList.find(x => x.id === Number(d.staffpw)); if (m) staffPassword(m); }
     else if (d.staffdel) {
@@ -818,7 +865,15 @@ async function savePart(box) {
 document.addEventListener('change', async e => {
   if (e.target.dataset.part) { savePart(e.target); return; }
   const set = e.target.dataset.printer;
+  if (set === 'kitchen') {
+    // Starting now: orders already being made are not printed again.
+    if (e.target.checked) markKot(cooking().map(o => o.pid));
+    setPrinter({ kitchen: e.target.checked });
+    toast(e.target.checked ? 'New orders will print kitchen tickets on this device' : 'Kitchen tickets are off on this device');
+    return;
+  }
   if (set) { setPrinter(set === 'width' ? { width: Number(e.target.value) } : { auto: e.target.checked }); toast('Saved on this device'); return; }
+  if (e.target.dataset.kitchencat !== undefined) { saveKitchen(e.target); return; }
   const id = e.target.dataset.avail;
   if (!id) return;
   try { await api('POST', `/api/items/${id}/available`, { available: e.target.checked }); await reload(); if (tab === 'menu') drawMenu(); }

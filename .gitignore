@@ -7,3 +7,10 @@ data/
 Nashik_Menu.pdf
 *.log
 .vscode/
+
+# Photos and screenshots shared while testing
+*.jpeg
+*.jpg
+*.png
+!frontend/**/*.png
+!frontend/**/*.jpg

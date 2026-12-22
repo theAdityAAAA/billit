@@ -336,6 +336,31 @@ test('bills carry GST for printing, and reports show what is still on open bills
   await owner('PUT', '/api/shop/hide', { hide: [] });
 });
 
+test('the owner chooses which categories go to the kitchen, and a rename keeps the choice', async () => {
+  assert.deepEqual((await owner('GET', '/api/me')).data.shop.kitchenSkip, []);
+  await owner('POST', '/api/items', { category: 'Juices', name: 'Orange Juice', variants: [{ label: '', price: 90 }] });
+  let r = await owner('PUT', '/api/shop/kitchen', { skip: ['Juices', 'Desserts', 'Juices', '  Desserts '] });
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.data.kitchenSkip, ['Juices', 'Desserts']);
+  assert.deepEqual((await owner('GET', '/api/orders')).data.kitchenSkip, ['Juices', 'Desserts']);      // kitchen screens pick it up
+  const { c: ravi } = await login('9000000001', 'second-chance-3');
+  assert.deepEqual((await ravi('GET', '/api/orders')).data.kitchenSkip, ['Juices', 'Desserts']);
+  assert.equal((await ravi('PUT', '/api/shop/kitchen', { skip: [] })).status, 403);
+  assert.equal((await guest('PUT', '/api/shop/kitchen', { skip: [] })).status, 401);
+  for (const bad of [undefined, 'Juices', [1], [''], ['x'.repeat(41)], [['Juices']], null])
+    assert.equal((await owner('PUT', '/api/shop/kitchen', { skip: bad })).status, 400, JSON.stringify(bad));
+  assert.equal((await owner('POST', '/api/categories/rename', { category: 'Juices', to: 'Fresh Juices' })).status, 200);
+  assert.deepEqual((await owner('GET', '/api/me')).data.shop.kitchenSkip, ['Fresh Juices', 'Desserts']);
+  assert.deepEqual((await other('GET', '/api/me')).data.shop.kitchenSkip, []);
+  // Order lines carry their category, which is how tickets are split.
+  const juice = (await owner('GET', '/api/me')).data.menu.find(i => i.name === 'Orange Juice');
+  const sale = await ravi('POST', `/api/s/${slug}/orders`, { staff: true, clientKey: 'kot1', name: 'Walk-in', items: [{ id: juice.id, variant: '', qty: 1 }, { id: dal, variant: '', qty: 1 }], expectedTotal: 28350, payMethod: 'cash' });
+  assert.equal(sale.status, 200, JSON.stringify(sale.data));
+  const o = (await ravi('GET', '/api/orders')).data.active.find(x => x.pid === sale.data.pid);
+  assert.deepEqual(o.lines.map(l => l.category), ['Fresh Juices', 'Main']);
+  assert.equal((await owner('PUT', '/api/shop/kitchen', { skip: [] })).status, 200);
+});
+
 test('the admin export has staff but never their passwords', async () => {
   const a = client();
   assert.equal((await a('POST', '/api/admin/login', { password: 'team-password' })).status, 200);
