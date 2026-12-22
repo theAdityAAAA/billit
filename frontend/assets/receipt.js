@@ -75,7 +75,7 @@ function receipt({ shop, table, name, tokens, billNo, at, orders, state, copy })
     ${lines.map(l => `<tr><td>${esc(l.name)}${l.variant ? ` (${esc(l.variant)})` : ''}</td><td class="r">${l.qty}</td><td class="r">${rs(l.price)}</td><td class="r">${rs(l.price * l.qty)}</td></tr>`).join('')}
     </tbody></table><hr><table class="rc-sum">${taxRows(s, qty)}</table><hr>
     <table class="rc-grand"><tr><td class="r">Grand Total</td><td class="r">₹${rs(s.total)}</td></tr></table><hr>
-    ${shop.fssai ? `<p>FSSAI Lic No. ${esc(shop.fssai)}</p>` : ''}<p class="rc-state">${state}</p><p>Thank You.<br>Visit Again.</p></div>`;
+    ${shop.fssai ? `<p>FSSAI Lic No. ${esc(shop.fssai)}</p>` : ''}${state && !shop.selfPay ? `<p class="rc-state">${state}</p>` : ''}<p>Thank You.<br>Visit Again.</p></div>`;
 }
 
 // The receipt stays the thing to print until the print window has closed and the page is used again, so changing the printer,
@@ -102,20 +102,21 @@ function send(html) {
   print();
 }
 
-const PAID = { cash: 'PAID · CASH', upi: 'PAID · UPI' };
+// A shop that takes payment at its own counter prints no paid line at all (see receipt).
+const PAID = { cash: 'PAID · CASH', upi: 'PAID · UPI', own: '' };
 // A table's bill, from /api/b/:pid. Orders still waiting for staff, and cancelled ones, are left off.
 export function printBill(view) {
   const { bill: b, shop } = view, orders = view.orders.filter(o => SALE.includes(o.status));
   const waiting = view.orders.filter(o => o.status === 'new').length;
   if (!orders.length) throw new Error(waiting ? 'The orders on this bill are still waiting to be accepted.' : 'Nothing on this bill to print yet.');
   send(receipt({ shop, table: b.table, name: b.name, tokens: orders.map(o => o.token), billNo: b.billNo, at: b.status === 'paid' ? b.paidAt : Date.now(), orders,
-    state: b.status === 'paid' ? PAID[b.payMethod] || 'PAID' : 'NOT PAID YET', copy: false }));
+    state: b.status === 'paid' ? PAID[b.payMethod] ?? 'PAID' : 'NOT PAID YET', copy: false }));
   return waiting;
 }
 // One order that is not on a table's bill: a counter order, or one the customer paid for when ordering.
 export function printOrder(o, shop) {
   send(receipt({ shop, table: o.table, name: o.name, tokens: [o.token], billNo: o.billNo, at: o.paidAt || o.createdAt, orders: [o],
-    state: o.status === 'refunded' ? 'REFUNDED' : PAID[o.payMethod] || 'PAID', copy: false }));
+    state: o.status === 'refunded' ? 'REFUNDED' : PAID[o.payMethod] ?? 'PAID', copy: false }));
 }
 // Kitchen tickets: what to cook, big and clear, with no prices. Only the lines that go to the kitchen. Several new orders
 // print together, one after the other, with a line to tear along between them.

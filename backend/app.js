@@ -219,7 +219,7 @@ const canPay = s => !!(s.gateway_key || s.upi_id);
 const ownerShop = s => ({
   name: s.name, ownerName: s.owner_name, phone: s.phone, slug: s.slug, address: s.address, upiId: s.upi_id, upiName: s.upi_name,
   gstin: s.gstin, fssai: s.fssai, opens: s.opens, closes: s.closes, paused: !!s.paused, blocked: !!s.blocked, kind: s.shop_type, prepMin: s.prep_min,
-  payMode: s.pay_mode, tables: s.table_count, gstMode: s.gst_mode, gstRate: s.gst_rate, look: s.look, logo: logoOf(s),
+  payMode: s.pay_mode, tables: s.table_count, gstMode: s.gst_mode, gstRate: s.gst_rate, selfPay: !!s.self_pay, look: s.look, logo: logoOf(s),
   gateway: s.gateway_key ? { key: s.gateway_key, test: isTest(s), error: !!s.gateway_error } : null, hide: hideOf(s), kitchenSkip: skipOf(s),
 });
 const skipOf = s => { try { const v = JSON.parse(s.kitchen_skip || '[]'); return Array.isArray(v) ? v.filter(x => typeof x === 'string') : []; } catch { return []; } };
@@ -230,7 +230,7 @@ const isOpen = s => { const t = istTime(Date.now()); return t >= s.opens && t < 
 const publicShop = (s, locked) => ({
   name: s.name, slug: s.slug, address: s.address, phone: s.phone, opens: s.opens, closes: s.closes,
   open: isOpen(s), paused: !!s.paused || !!s.blocked || !!locked, upi: canPay(s), prepMin: s.prep_min, kind: s.shop_type,
-  payMode: s.pay_mode, tables: s.table_count, gst: { mode: s.gst_mode, rate: s.gst_rate }, look: s.look, logo: logoOf(s),
+  payMode: s.pay_mode, tables: s.table_count, gst: { mode: s.gst_mode, rate: s.gst_rate }, selfPay: !!s.self_pay, look: s.look, logo: logoOf(s),
 });
 const itemOut = i => ({
   id: i.id, category: i.category, name: i.name, description: i.description, diet: i.diet, variants: JSON.parse(i.variants),
@@ -530,7 +530,7 @@ async function reportFor(shop, day, span) {
     get("SELECT COALESCE(SUM(o.total),0)::bigint AS total, COUNT(DISTINCT o.bill_id)::int AS bills FROM orders o JOIN bills b ON b.id=o.bill_id WHERE o.shop_id=? AND o.status='open' AND b.status='open'", shop.id),
   ]);
 
-  const items = new Map(), cats = new Map(), hours = Array(24).fill(0), pay = { upi: 0, cash: 0 }, devices = new Set();
+  const items = new Map(), cats = new Map(), hours = Array(24).fill(0), pay = { upi: 0, cash: 0, own: 0 }, devices = new Set();
   const add = (map, key, l) => {
     if (!map.has(key)) map.set(key, { name: key, qty: 0, total: 0 });
     const row = map.get(key);
@@ -765,7 +765,9 @@ async function savePayments(s, b) {
   if (!Number.isInteger(tables) || tables < 0 || tables > 200) fail(400, 'Tables must be 0 to 200');
   if (!GST_MODES.includes(b.gstMode ?? s.gst_mode) || !GST_RATES.includes(rate)) fail(400, 'Choose a GST setting');
   if ((b.gstMode ?? s.gst_mode) !== 'none' && !str(b.gstin ?? s.gstin, 20, 'GSTIN', false)) fail(400, 'Add your GSTIN to show GST on bills');
-  await run('UPDATE shops SET pay_mode=?, table_count=?, gst_mode=?, gst_rate=? WHERE id=?', b.payMode, tables, b.gstMode ?? s.gst_mode, rate, s.id);
+  if (b.selfPay !== undefined && typeof b.selfPay !== 'boolean') fail(400, 'Choose who takes the payment');
+  await run('UPDATE shops SET pay_mode=?, table_count=?, gst_mode=?, gst_rate=?, self_pay=? WHERE id=?', b.payMode, tables, b.gstMode ?? s.gst_mode, rate,
+    b.selfPay === undefined ? s.self_pay : Number(b.selfPay), s.id);
 }
 // What a bill adds up to, from its orders. Cancelled ones don't count.
 const COUNTED = "status IN ('new','open','paid','preparing','ready','collected','not_collected')";
@@ -788,7 +790,7 @@ async function billView(bill, s) {
   const total = counted.reduce((n, o) => n + o.total, 0), tax = counted.reduce((n, o) => n + o.tax, 0);
   const extra = counted.filter(o => o.gst.startsWith('extra')).reduce((n, o) => n + o.tax, 0);
   const rates = [...new Set(counted.map(o => o.gst).filter(Boolean))];
-  const payable = bill.status === 'open' && total > 0 && !!s.upi_id && !s.blocked;
+  const payable = bill.status === 'open' && total > 0 && !!s.upi_id && !s.blocked && !s.self_pay;
   return {
     bill: { pid: bill.pid, billNo: bill.bill_no || null, table: bill.table_no, name: bill.name, status: bill.status, claimed: !!bill.claimed_at, payMethod: bill.pay_method, paidAt: bill.paid_at, createdAt: bill.created_at },
     orders: rows.map(o => ({ pid: o.pid, token: o.token, name: o.name, status: o.status, lines: JSON.parse(o.lines), total: o.total, tax: o.tax, gst: o.gst, createdAt: o.created_at,
@@ -816,7 +818,8 @@ on('POST', '/api/b/:pid/claim', async ctx => {
 // Staff close a bill when it is paid. Its orders then count as sales, at this time.
 on('POST', '/api/bills/:pid/close', async ctx => {
   const { s, bill } = await myBill(ctx), method = ctx.body.method, now = Date.now();
-  if (!['cash', 'upi'].includes(method)) fail(400, 'Choose cash or UPI');
+  // 'own': the shop took the payment itself, at its counter. Only for shops that chose that.
+  if (!['cash', 'upi'].includes(method) && !(method === 'own' && s.self_pay)) fail(400, 'Choose cash or UPI');
   await tx(async () => {
     const b = await get('SELECT * FROM bills WHERE id=? FOR UPDATE', bill.id);
     if (b.status !== 'open') fail(409, 'This bill was just changed on another screen.');

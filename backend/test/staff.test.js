@@ -423,6 +423,37 @@ test('the owner changes their login number with their password; it must be free'
   assert.deepEqual(await logs('phone_changed'), ['9876543299 → 9123456780']);
 });
 
+test('a shop that takes payment itself closes bills instead of marking them paid', async () => {
+  const neha = client();
+  assert.equal((await neha('POST', '/api/login', { phone: '9123456780', password: reg.password })).status, 200);
+  const base = { name: 'Number Cafe', opens: '00:00', closes: '23:59', upiId: reg.upiId, payMode: 'later', tables: 10, gstMode: 'none', gstRate: 5 };
+  const cs = (await neha('GET', '/api/me')).data.shop.slug, tea = (await neha('GET', '/api/me')).data.menu[0].id;
+  const put = k => guest('POST', `/api/s/${cs}/orders`, { clientKey: k, device: k, name: 'Asha', items: [{ id: tea, variant: '', qty: 1 }], expectedTotal: 2000, pay: 'later', table: 7 });
+  const a = (await put('sp1')).data;
+  await neha('POST', `/api/orders/${a.pid}/status`, { from: 'new', to: 'open' });
+  assert.equal((await neha('POST', `/api/bills/${a.bill}/close`, { method: 'own' })).status, 400);      // not until the shop chooses it
+  assert.ok((await guest('GET', `/api/b/${a.bill}`)).data.upi);      // customers can still pay by UPI
+  assert.equal((await neha('PUT', '/api/shop', { ...base, selfPay: 'yes' })).status, 400);
+  assert.equal((await neha('PUT', '/api/shop', { ...base, selfPay: true })).status, 200);
+  assert.equal((await neha('GET', '/api/me')).data.shop.selfPay, true);
+  assert.equal((await guest('GET', `/api/b/${a.bill}`)).data.upi, null);      // pay at the counter only
+  assert.equal((await guest('GET', `/api/s/${cs}`)).data.shop.selfPay, true);
+  const before = (await neha('GET', '/api/reports?days=1')).data;
+  assert.equal((await neha('POST', `/api/bills/${a.bill}/close`, { method: 'own' })).status, 200);
+  const b = (await guest('GET', `/api/b/${a.bill}`)).data.bill;
+  assert.equal(b.status, 'paid'); assert.equal(b.payMethod, 'own'); assert.ok(b.billNo > 0);
+  const after = (await neha('GET', '/api/reports?days=1')).data;
+  assert.equal(after.pay.own - (before.pay?.own || 0), 2000);
+  assert.equal(after.total - before.total, 2000);
+  // Reopening and closing again still works; cash and UPI stay allowed.
+  assert.equal((await neha('POST', `/api/bills/${a.bill}/reopen`, {})).status, 200);
+  assert.equal((await neha('POST', `/api/bills/${a.bill}/close`, { method: 'cash' })).status, 200);
+  assert.equal((await neha('PUT', '/api/shop', { ...base, selfPay: false })).status, 200);
+  assert.equal((await neha('GET', '/api/me')).data.shop.selfPay, false);
+  assert.equal((await neha('PUT', '/api/shop', { ...base })).status, 200);      // leaving it out keeps it
+  assert.equal((await neha('GET', '/api/me')).data.shop.selfPay, false);
+});
+
 test('the admin export has staff but never their passwords', async () => {
   const a = client();
   assert.equal((await a('POST', '/api/admin/login', { password: 'team-password' })).status, 200);

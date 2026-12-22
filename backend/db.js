@@ -117,6 +117,8 @@ const KITCHEN = `ALTER TABLE shops ADD COLUMN IF NOT EXISTS kitchen_skip TEXT NO
 const BILLNO = `ALTER TABLE shops ADD COLUMN IF NOT EXISTS bill_seq INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE bills ADD COLUMN IF NOT EXISTS bill_no INTEGER;
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS bill_no INTEGER`;
+// Shops that take payment at their own counter: staff close a table's bill instead of marking it paid by cash or UPI.
+const SELFPAY = `ALTER TABLE shops ADD COLUMN IF NOT EXISTS self_pay INTEGER NOT NULL DEFAULT 0`;
 const TABLES = ['shops', 'items', 'orders', 'counters', 'sessions', 'limits', 'reports', 'log', 'photos'];
 
 async function connect() {
@@ -179,7 +181,8 @@ async function open() {
     EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='shops' AND column_name='logo') AS looks,
     to_regclass('staff') AS staff, to_regclass('log_shop') AS activity,
     EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='shops' AND column_name='kitchen_skip') AS kitchen,
-    EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='orders' AND column_name='bill_no') AS billno`);
+    EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='orders' AND column_name='bill_no') AS billno,
+    EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='shops' AND column_name='self_pay') AS selfpay`);
   if (!rows[0].ok) {
     await conn.tx(async c => {
       await c.query('SELECT pg_advisory_xact_lock(7240115)');      // two servers starting at once must not both create tables
@@ -188,7 +191,7 @@ async function open() {
       for (const t of TABLES) await c.query(`ALTER TABLE ${t} ENABLE ROW LEVEL SECURITY`);
     });
   }
-  for (const [done, changes] of [[rows[0].payments, PAYMENTS], [rows[0].plans, PLANS], [rows[0].alerts, ALERTS], [rows[0].timers, TIMERS], [rows[0].bills, BILLS], [rows[0].looks, LOOKS], [rows[0].staff, STAFF], [rows[0].activity, ACTIVITY], [rows[0].kitchen, KITCHEN], [rows[0].billno, BILLNO]]) {
+  for (const [done, changes] of [[rows[0].payments, PAYMENTS], [rows[0].plans, PLANS], [rows[0].alerts, ALERTS], [rows[0].timers, TIMERS], [rows[0].bills, BILLS], [rows[0].looks, LOOKS], [rows[0].staff, STAFF], [rows[0].activity, ACTIVITY], [rows[0].kitchen, KITCHEN], [rows[0].billno, BILLNO], [rows[0].selfpay, SELFPAY]]) {
     if (done) continue;
     await conn.tx(async c => {
       await c.query('SELECT pg_advisory_xact_lock(7240115)');

@@ -35,7 +35,7 @@ function render(d) {
       ${d.tax && d.gst?.mode !== 'extra' ? `<tr><td class="soft" colspan="2">Includes GST of ${money(d.tax)}</td></tr>` : ''}</table>
       ${shop.gstin ? `<p class="soft">GSTIN ${esc(shop.gstin)}</p>` : ''}${shop.fssai ? `<p class="soft">FSSAI ${esc(shop.fssai)}</p>` : ''}</div>
     ${open ? payBlock(d) : ''}
-    ${paid ? `<div class="note ok" role="status"><h2>Paid${b.payMethod ? ` by ${b.payMethod === 'upi' ? 'UPI' : 'cash'}` : ''}</h2><p>${when(b.paidAt)}. Thank you!</p></div>
+    ${paid ? `<div class="note ok" role="status"><h2>${b.payMethod === 'own' ? 'Bill closed' : `Paid${b.payMethod ? ` by ${b.payMethod === 'upi' ? 'UPI' : 'cash'}` : ''}`}</h2><p>${when(b.paidAt)}. Thank you!</p></div>
       <button class="full" data-act="print">Save or print this bill</button>` : ''}
     <div class="row"><a class="btn grow" href="tel:${esc(shop.phone)}">Call shop</a></div>
     <p class="soft center">Ordering by <img class="logo small" src="/logo.svg" alt="Billit"></p></div>`;

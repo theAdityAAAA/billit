@@ -211,10 +211,13 @@ function drawBills() {
     <p class="soft">${b.orders} order${b.orders === 1 ? '' : 's'} · since ${time(b.createdAt)}${b.table ? ` · ${esc(b.name)}` : ''}</p>
     ${b.waiting ? '<p><span class="tag warn">An order is waiting to be accepted</span></p>' : ''}
     ${b.claimed ? `<p class="note warn">Customer says they paid ${money(b.total)} by UPI${b.utr ? `, reference ending ${esc(b.utr)}` : ''}. Check your UPI app.</p>` : ''}
-    ${b.status === 'open' ? `<div class="row"><a class="btn grow" href="/s/${esc(shop.slug)}?staff=1&bill=${b.pid}">Add items</a><button class="grow" data-printbill="${b.pid}">Print bill</button><a class="btn plain" href="/b/${b.pid}" target="_blank">See bill</a></div>
+    ${b.status === 'open' && shop.selfPay ? `<div class="row"><a class="btn grow" href="/s/${esc(shop.slug)}?staff=1&bill=${b.pid}">Add items</a><a class="btn plain" href="/b/${b.pid}" target="_blank">See bill</a></div>
+      <button class="primary full" data-bill="${b.pid}" data-paid="own" data-final="1">Print bill</button>
+      <div class="row"><button class="plain" data-bill="${b.pid}" data-paid="own">Close without printing</button><button class="plain danger" data-bill="${b.pid}" data-cancelbill="1">Cancel bill</button></div>`
+    : b.status === 'open' ? `<div class="row"><a class="btn grow" href="/s/${esc(shop.slug)}?staff=1&bill=${b.pid}">Add items</a><button class="grow" data-printbill="${b.pid}">Print bill</button><a class="btn plain" href="/b/${b.pid}" target="_blank">See bill</a></div>
       <div class="row"><button class="primary grow" data-bill="${b.pid}" data-paid="cash">Paid: Cash</button><button class="primary grow" data-bill="${b.pid}" data-paid="upi">Paid: UPI</button></div>
       <button class="plain danger" data-bill="${b.pid}" data-cancelbill="1">Cancel bill</button>`
-    : `<p><span class="tag ${b.status === 'paid' ? 'ok' : ''}">${b.status === 'paid' ? `Paid by ${b.payMethod === 'upi' ? 'UPI' : 'cash'} at ${time(b.paidAt)}` : 'Cancelled'}</span></p>
+    : `<p><span class="tag ${b.status === 'paid' ? 'ok' : ''}">${b.status === 'paid' ? `${b.payMethod === 'own' ? 'Closed' : `Paid by ${b.payMethod === 'upi' ? 'UPI' : 'cash'}`} at ${time(b.paidAt)}` : 'Cancelled'}</span></p>
       <div class="row">${b.status === 'paid' ? `<button class="plain" data-printbill="${b.pid}">Print bill</button>` : ''}<a class="btn plain" href="/b/${b.pid}" target="_blank">See bill</a><button class="plain" data-bill="${b.pid}" data-reopen="1">Open again</button></div>`}</article>`;
   return `${shop.payMode === 'now' ? '<p class="note">Customers pay when they order. To let them pay at the end, change "How customers pay" in the Shop tab.</p>' : ''}
     ${needTables(shop.kind, shop.payMode, shop.tables) ? `<p class="note warn">${TABLE_TIP.replace('tap Save', 'tap Save in the Shop tab')}</p>` : ''}
@@ -492,7 +495,7 @@ async function drawReports() {
       .map(([k, v]) => `<div class="card"><span class="soft">${k}</span><b class="num">${v}</b></div>`).join('')}</div>
     ${table('Top items', list(r.topItems))}${table('Categories', list(r.categories))}
     ${table('Busiest hours', busy.map(([n, h]) => [`${clock(h)} to ${clock((h + 1) % 24)}`, '', `${n} order${n > 1 ? 's' : ''}`]))}
-    ${table('Paid by', [['UPI', '', money(r.pay.upi)], ['Cash', '', money(r.pay.cash)]])}
+    ${table('Paid by', [['UPI', '', money(r.pay.upi)], ['Cash', '', money(r.pay.cash)], ...(r.pay.own ? [['At your counter', '', money(r.pay.own)]] : [])])}
     <p class="soft">Sales count orders you marked as paid. Customer numbers cover QR orders only and are counted by phone browser, so they are approximate.</p></div>`;
   $('#day').onchange = e => { report.day = e.target.value; drawReports(); };
 }
@@ -692,6 +695,7 @@ function drawShop() {
       <label>How customers pay<select name="payMode">${[['now', 'Pay now by UPI (the order reaches you after payment)'], ['later', 'Pay at the counter (orders come straight in, paid at the end)'], ['both', 'Customer chooses']].map(([k, v]) => `<option value="${k}" ${k === s.payMode ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
       <label>Number of tables <small>(0 if you have none. Write a number on each table. Customers type it, and each table gets one bill)</small><input name="tables" type="number" inputmode="numeric" min="0" max="200" required value="${s.tables}"></label>
       <p id="tabletip" class="note warn" role="status" ${needTables(s.kind, s.payMode, s.tables) ? '' : 'hidden'}>${TABLE_TIP}</p>
+      <label>When a table's bill is done<select name="selfPay"><option value="0" ${s.selfPay ? '' : 'selected'}>Staff mark it paid by cash or UPI</option><option value="1" ${s.selfPay ? 'selected' : ''}>We take payment ourselves. Staff just close the bill</option></select></label>
       <div id="gstbox" class="stack" ${hid('gst') ? 'hidden' : ''}><div class="row"><label class="grow">GST on bills<select name="gstMode">${[['none', 'No GST'], ['included', 'Included in my prices'], ['extra', 'Added on top of my prices']].map(([k, v]) => `<option value="${k}" ${k === s.gstMode ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
         <label class="grow">GST rate<select name="gstRate">${[5, 12, 18].map(r => `<option value="${r}" ${r === s.gstRate ? 'selected' : ''}>${r}%</option>`).join('')}</select></label></div>
       <p class="soft">Most restaurants charge 5% on top. Ask your CA which applies to you.</p>
@@ -737,7 +741,7 @@ function drawShop() {
   const f = $('#details');
   f.upiId.oninput = () => { $('#confirm').hidden = f.upiId.value.trim() === s.upiId; };
   f.kind.onchange = f.payMode.onchange = f.tables.oninput = () => { $('#tabletip').hidden = !needTables(f.kind.value, f.payMode.value, Number(f.tables.value)); };
-  submit(f, async () => { await api('PUT', '/api/shop', { ...Object.fromEntries(new FormData(f)), prepMin: Number(f.prepMin.value), tables: Number(f.tables.value), gstRate: Number(f.gstRate.value) }); await reload(); if (tab === 'shop') drawShop(); toast('Saved'); });
+  submit(f, async () => { await api('PUT', '/api/shop', { ...Object.fromEntries(new FormData(f)), prepMin: Number(f.prepMin.value), tables: Number(f.tables.value), gstRate: Number(f.gstRate.value), selfPay: f.selfPay.value === '1' }); await reload(); if (tab === 'shop') drawShop(); toast('Saved'); });
   $('#activity').ontoggle = e => { if (e.target.open) loadActivity(); };
   if ($('#gateway')) submit($('#gateway'), async g => {
     const on = !!shop.gateway;
@@ -797,13 +801,13 @@ document.addEventListener('click', async e => {
     else if (d.act === 'pause') { await api('POST', '/api/pause', { paused: !orders.paused }); await refresh(); }
     else if (d.bill) {
       const bl = orders.bills.find(x => x.pid === d.bill), name = bl.table ? `Table ${bl.table}` : bl.name;
-      if (d.paid && !confirm(`${name}: ${money(bl.total)} paid by ${d.paid === 'upi' ? 'UPI' : 'cash'}? ${d.paid === 'upi' ? 'Check your UPI app first.' : ''}`)) return;
+      if (d.paid && !confirm(d.final ? `Print the final bill for ${name}, ${money(bl.total)}? The bill closes and the table is free for new customers.` : d.paid === 'own' ? `Close the bill for ${name}, ${money(bl.total)}, without printing?` : `${name}: ${money(bl.total)} paid by ${d.paid === 'upi' ? 'UPI' : 'cash'}? ${d.paid === 'upi' ? 'Check your UPI app first.' : ''}`)) return;
       if (d.cancelbill && !confirm(`Cancel the bill for ${name}? Nothing on it will be charged.`)) return;
       b.disabled = true;
       try { await api('POST', `/api/bills/${d.bill}/${d.paid ? 'close' : d.cancelbill ? 'cancel' : 'reopen'}`, d.paid ? { method: d.paid } : {}); }
       finally { b.disabled = false; }
-      if (d.paid && printer().auto) await printBillOf(d.bill).catch(e3 => toast(e3.message));
-      if (d.paid) toast(`${name} paid. The table is free.`, 'Undo', async () => { await api('POST', `/api/bills/${d.bill}/reopen`, {}).catch(e3 => toast(e3.message)); await refresh(); });
+      if (d.paid && (d.final || printer().auto)) await printBillOf(d.bill).catch(e3 => toast(e3.message));
+      if (d.paid) toast(`${name} ${d.paid === 'own' ? 'closed' : 'paid'}. The table is free.`, 'Undo', async () => { await api('POST', `/api/bills/${d.bill}/reopen`, {}).catch(e3 => toast(e3.message)); await refresh(); });
       else toast(d.cancelbill ? `${name} cancelled` : `${name} is open again`);
       await refresh();
     }
