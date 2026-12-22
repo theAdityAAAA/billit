@@ -41,7 +41,7 @@ const upiOf = v => {
 const timeOf = (v, label) => (typeof v === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(v) ? v : fail(400, `${label} time is not valid`));
 const COMMON = new Set(('password password1 password123 pass1234 passw0rd 12345678 123456789 1234567890 0123456789 87654321 98765432 9876543210 qwertyuiop qwerty123 qwerty12 '
   + 'asdfghjkl 1q2w3e4r abcd1234 abc12345 abcdefgh aa123456 admin123 admin1234 welcome1 welcome123 test1234 iloveyou sunshine princess football india123 krishna123 billit123').split(' '));
-// The shop's name is on its menu and its QR stand, so "eira1234" is among the first things anyone would try.
+// The shop's name is on its menu and its QR stand, so its name plus a few digits is among the first things anyone would try.
 const fromName = (v, names) => {
   const letters = v.toLowerCase().replace(/[^a-z]/g, '');
   return letters.length >= 3 && names.some(n => String(n ?? '').toLowerCase().replace(/[^a-z]/g, '').includes(letters));
