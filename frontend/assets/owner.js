@@ -1,4 +1,4 @@
-import { $, esc, money, api, toast, poll, beep, soundOn, when, time, lineText, dietTag } from './common.js';
+import { $, esc, money, api, toast, poll, beep, soundOn, when, time, lineText, dietTag, tableName } from './common.js';
 import * as alerts from './alerts.js';
 import { parseMenu, parsePrices, showPrices } from './menu-text.js';
 import { printBill, printOrder, printTest, printKitchen, printer, setPrinter, clearReceipt } from './receipt.js';
@@ -185,13 +185,13 @@ function orderCard(o) {
   const printable = !onBill && !o.billId && ['paid', 'preparing', 'ready', 'collected', 'not_collected', 'refunded'].includes(o.status);
   const actions = ACTIONS[onBill ? (o.status === 'new' ? 'accept' : '') : unpaid ? 'unpaid' : timing ? '' : o.status] || [];
   return `<article class="card order ${o.seen ? '' : 'fresh'}">
-    <div class="row between"><span class="t num">#${esc(o.token)}</span>${o.table ? `<span class="tag table">Table ${o.table}</span>` : ''}<span class="soft">${time(o.createdAt)}</span></div>
+    <div class="row between"><span class="t num">#${esc(o.token)}</span>${o.table ? `<span class="tag table">Table ${esc(tableName(shop, o.table))}</span>` : ''}<span class="soft">${time(o.createdAt)}</span></div>
     <p class="pre"><b>${esc(o.name)}</b>${o.phone ? ` · <a href="tel:${esc(o.phone)}">${esc(o.phone)}</a>` : ''}</p>
     ${o.pickupAt ? `<p><span class="tag warn">Pickup ${when(o.pickupAt)}</span></p>` : ''}
     <ul class="lines">${o.lines.map(l => `<li>${lineText(l)}${l.note ? `<em>“${esc(l.note)}”</em>` : ''}</li>`).join('')}</ul>
     <p class="row"><b class="num">${money(o.total)}</b> <span class="tag ${onBill ? 'warn' : ''}">${onBill ? 'Pay later' : o.payMethod === 'upi' ? 'UPI' : 'Cash'}</span>${o.billId && !onBill ? '<span class="tag">Bill paid</span>' : ''}
       ${done ? `<span class="tag ${done[1]}">${done[0]}</span>` : ''}${o.verified && o.status !== 'refunded' ? '<span class="tag ok">Payment confirmed</span>' : ''}${o.status === 'new' && o.claimed && !o.verified && o.payMethod !== 'later' ? '<span class="tag warn">Customer says paid</span>' : ''}</p>
-    ${onBill && o.status === 'new' ? `<p class="soft">${billOf?.orders > 1 ? `More food for ${o.table ? `Table ${o.table}` : 'an open bill'} from another phone. Check it is someone at that table, then accept.` : `A new bill${o.table ? ` for Table ${o.table}` : ''}. Check that this customer is in your shop, then accept.`}</p>` : ''}
+    ${onBill && o.status === 'new' ? `<p class="soft">${billOf?.orders > 1 ? `More food for ${o.table ? `Table ${esc(tableName(shop, o.table))}` : 'an open bill'} from another phone. Check it is someone at that table, then accept.` : `A new bill${o.table ? ` for Table ${o.table}` : ''}. Check that this customer is in your shop, then accept.`}</p>` : ''}
     ${o.status === 'new' && o.claimed && !o.verified && !onBill ? `<p class="soft">Check your own UPI app for ${money(o.total)}${o.utr ? `, reference ending ${esc(o.utr)}` : ''}. Do not rely on a screenshot.</p>` : ''}
     ${timing && !advance ? `<div class="timer"><span class="soft">Ready in</span><b class="num" data-until="${o.readyAt}">${mmss(left(o.readyAt))}</b></div>
       <div class="row"><button class="grow" data-time="${o.pid}" data-minutes="5">+5 min</button><button class="primary grow" data-time="${o.pid}" data-done="1">Ready now</button></div>` : ''}
@@ -207,7 +207,7 @@ function orderCard(o) {
 function drawBills() {
   const open = orders.bills.filter(b => b.status === 'open'), closed = orders.bills.filter(b => b.status !== 'open').slice(0, 20);
   const card = b => `<article class="card order stack">
-    <div class="row between"><span class="t">${b.table ? `Table ${b.table}` : esc(b.name)}</span><b class="num">${money(b.total)}</b></div>
+    <div class="row between"><span class="t">${b.table ? `Table ${esc(tableName(shop, b.table))}` : esc(b.name)}</span><b class="num">${money(b.total)}</b></div>
     <p class="soft">${b.orders} order${b.orders === 1 ? '' : 's'} · since ${time(b.createdAt)}${b.table ? ` · ${esc(b.name)}` : ''}</p>
     ${b.waiting ? '<p><span class="tag warn">An order is waiting to be accepted</span></p>' : ''}
     ${b.claimed ? `<p class="note warn">Customer says they paid ${money(b.total)} by UPI${b.utr ? `, reference ending ${esc(b.utr)}` : ''}. Check your UPI app.</p>` : ''}
@@ -464,7 +464,7 @@ function reviewMenu(d, items, failed, fromPhoto) {
 // ---------- QR ----------
 // Which QR to print: the whole shop, one table, or every table; and full-page posters or four on a page for table stands.
 const qr = { pick: 'shop', size: 'big' };
-const posterOf = t => `<div class="poster ${shop.look === 'classic' ? 'classic' : ''}"><div><h2>${shop.logo ? `<img class="plogo" src="${esc(shop.logo)}" alt="${esc(shop.name)}">` : esc(shop.name)}</h2>${t ? `<p class="tableno">TABLE NO. ${t}</p>` : ''}<p class="scan">SCAN TO ORDER</p><img class="code" src="/api/qr${t ? `?t=${t}` : ''}" alt="QR code for ${t ? `table ${t}` : 'your menu'}">
+const posterOf = t => `<div class="poster ${shop.look === 'classic' ? 'classic' : ''}"><div><h2>${shop.logo ? `<img class="plogo" src="${esc(shop.logo)}" alt="${esc(shop.name)}">` : esc(shop.name)}</h2>${t ? `<p class="tableno">${/^\d+$/.test(tableName(shop, t)) ? 'TABLE NO. ' : 'TABLE '}${esc(tableName(shop, t))}</p>` : ''}<p class="scan">SCAN TO ORDER</p><img class="code" src="/api/qr${t ? `?t=${t}` : ''}" alt="QR code for ${t ? `table ${t}` : 'your menu'}">
       <p class="how">Open your phone camera and point it here</p><p>${shop.payMode === 'now' ? 'Choose your food and pay by UPI.' : shop.payMode === 'later' ? 'Choose your food. Pay when you are done.' : 'Choose your food. Pay now or at the end.'} No app needed.</p><p class="by">Ordering by <img class="logo" src="/logo.svg" alt="Billit"></p></div></div>`;
 function posters() {
   const n = shop.tables, pick = n ? qr.pick : 'shop';
@@ -481,8 +481,8 @@ function drawQr() {
     ${shop.upiId || shop.gateway || shop.payMode !== 'now' ? '' : '<p class="note noprint">You have not added a UPI ID, so customers cannot order yet. Add it in the Shop tab.</p>'}
     ${shop.tables ? `<div class="card stack noprint"><div class="row"><label class="grow">QR to print<select id="qrpick">
         <option value="shop">One QR for the whole shop (customers type their table number)</option>
-        <option value="all">Every table, 1 to ${shop.tables}, each with its number</option>
-        ${Array.from({ length: shop.tables }, (_, i) => `<option value="${i + 1}">Table ${i + 1} only</option>`).join('')}</select></label>
+        <option value="all">Every table (${shop.tables}), each with its ${shop.tableNames.length ? 'name' : 'number'}</option>
+        ${Array.from({ length: shop.tables }, (_, i) => `<option value="${i + 1}">Table ${esc(tableName(shop, i + 1))} only</option>`).join('')}</select></label>
         <label class="grow">Size<select id="qrsize"><option value="big">Full page</option><option value="small">4 on a page, for table stands</option></select></label></div>
         <p class="soft">A table's QR shows its number and fills it in for the customer, so nobody has to type it.</p></div>` : ''}
     <div id="posters">${posters()}</div>
@@ -656,7 +656,7 @@ function kitchenTickets() {
   const seen = printedKot(), fresh = cooking().filter(o => !seen[o.pid] && (o.pickupAt || o.createdAt > Date.now() + skew - 6 * 3600e3));
   if (!fresh.length) return;
   markKot(fresh.map(o => o.pid));      // before printing, so the next refresh can't print them twice
-  printKitchen(fresh.map(o => ({ order: o, lines: forKitchen(o) })).filter(t => t.lines.length));
+  printKitchen(fresh.map(o => ({ order: o, lines: forKitchen(o) })).filter(t => t.lines.length), false, shop);
 }
 
 // Set on each phone or computer, since only the one at the counter has the printer.
@@ -700,6 +700,26 @@ function drawAccount() {
   submit($('#pw'), async p => { await api('POST', '/api/password', Object.fromEntries(new FormData(p))); p.reset(); toast('Password changed'); });
 }
 
+// Table names typed as "G1-G5, C1-C5, U8" become G1…G5, C1…C5, U8; and back again for showing.
+function namesFrom(text) {
+  const out = [];
+  for (const bit of text.toUpperCase().split(/[,;\s]+/).filter(Boolean)) {
+    const m = /^([A-Z]*)(\d+)-\1?(\d+)$/.exec(bit);
+    if (m && Number(m[3]) >= Number(m[2]) && Number(m[3]) - Number(m[2]) < 200) for (let i = Number(m[2]); i <= Number(m[3]) && out.length <= 200; i++) out.push(m[1] + i);
+    else out.push(bit);
+  }
+  return out;
+}
+function rangesOf(names) {
+  const out = [];
+  for (let i = 0; i < names.length;) {
+    const m = /^([A-Z]*)(\d+)$/.exec(names[i]);
+    let j = i;
+    if (m) while (j + 1 < names.length && names[j + 1] === m[1] + (Number(m[2]) + j + 1 - i)) j++;
+    out.push(j > i ? `${names[i]}-${names[j]}` : names[i]); i = j + 1;
+  }
+  return out.join(', ');
+}
 function drawShop() {
   const s = shop;
   $('#main').innerHTML = `<div class="stack"><div class="card row between"><div><h2>Your Billit plan</h2><p>${plan.locked ? 'Ended on' : plan.free ? 'Free until' : 'Paid until'} <b>${planDay()}</b>. Then ${money(plan.price)} a month.</p></div><a class="btn" href="/plan">See plan</a></div>${partsCard(s)}<h1>Shop details</h1><form id="details" class="card stack">
@@ -714,6 +734,7 @@ function drawShop() {
       <h2 style="margin-top:8px">Payments and bills</h2>
       <label>How customers pay<select name="payMode">${[['now', 'Pay now by UPI (the order reaches you after payment)'], ['later', 'Pay at the counter (orders come straight in, paid at the end)'], ['both', 'Customer chooses']].map(([k, v]) => `<option value="${k}" ${k === s.payMode ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
       <label>Number of tables <small>(0 if you have none. Write a number on each table. Customers type it, and each table gets one bill)</small><input name="tables" type="number" inputmode="numeric" min="0" max="200" required value="${s.tables}"></label>
+      <label>Table names <small>(optional, like G1-G5, C1-C5, U1-U8, O1-O2. Leave empty to number them 1, 2, 3)</small><input name="tableNamesText" maxlength="800" autocapitalize="characters" value="${esc(rangesOf(s.tableNames))}"></label>
       <p id="tabletip" class="note warn" role="status" ${needTables(s.kind, s.payMode, s.tables) ? '' : 'hidden'}>${TABLE_TIP}</p>
       <label>When a table's bill is done<select name="selfPay"><option value="0" ${s.selfPay ? '' : 'selected'}>Staff mark it paid by cash or UPI</option><option value="1" ${s.selfPay ? 'selected' : ''}>We take payment ourselves. Staff just close the bill</option></select></label>
       <div id="gstbox" class="stack" ${hid('gst') ? 'hidden' : ''}><div class="row"><label class="grow">GST on bills<select name="gstMode">${[['none', 'No GST'], ['included', 'Included in my prices'], ['extra', 'Added on top of my prices']].map(([k, v]) => `<option value="${k}" ${k === s.gstMode ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
@@ -761,7 +782,10 @@ function drawShop() {
   const f = $('#details');
   f.upiId.oninput = () => { $('#confirm').hidden = f.upiId.value.trim() === s.upiId; };
   f.kind.onchange = f.payMode.onchange = f.tables.oninput = () => { $('#tabletip').hidden = !needTables(f.kind.value, f.payMode.value, Number(f.tables.value)); };
-  submit(f, async () => { await api('PUT', '/api/shop', { ...Object.fromEntries(new FormData(f)), prepMin: Number(f.prepMin.value), tables: Number(f.tables.value), gstRate: Number(f.gstRate.value), selfPay: f.selfPay.value === '1' }); await reload(); if (tab === 'shop') drawShop(); toast('Saved'); });
+  // Named tables set the number of tables.
+  f.tableNamesText.oninput = () => { const n = namesFrom(f.tableNamesText.value).length; if (n) { f.tables.value = n; f.tables.oninput(); } f.tables.readOnly = n > 0; };
+  f.tableNamesText.oninput();
+  submit(f, async () => { await api('PUT', '/api/shop', { ...Object.fromEntries(new FormData(f)), prepMin: Number(f.prepMin.value), tables: Number(f.tables.value), gstRate: Number(f.gstRate.value), selfPay: f.selfPay.value === '1', tableNames: namesFrom(f.tableNamesText.value) }); await reload(); if (tab === 'shop') drawShop(); toast('Saved'); });
   $('#activity').ontoggle = e => { if (e.target.open) loadActivity(); };
   if ($('#gateway')) submit($('#gateway'), async g => {
     const on = !!shop.gateway;
@@ -826,7 +850,7 @@ document.addEventListener('click', async e => {
       location.href = `/s/${encodeURIComponent(shop.slug)}?staff=1&bill=${encodeURIComponent(d.bill)}`;
     }
     else if (d.bill) {
-      const bl = orders.bills.find(x => x.pid === d.bill), name = bl.table ? `Table ${bl.table}` : bl.name;
+      const bl = orders.bills.find(x => x.pid === d.bill), name = bl.table ? `Table ${tableName(shop, bl.table)}` : bl.name;
       if (d.paid && !confirm(d.final ? `Print the final bill for ${name}, ${money(bl.total)}? The bill closes and the table is free for new customers.` : d.paid === 'own' ? `Close the bill for ${name}, ${money(bl.total)}, without printing?` : `${name}: ${money(bl.total)} paid by ${d.paid === 'upi' ? 'UPI' : 'cash'}? ${d.paid === 'upi' ? 'Check your UPI app first.' : ''}`)) return;
       if (d.cancelbill && !confirm(`Cancel the bill for ${name}? Nothing on it will be charged.`)) return;
       b.disabled = true;
@@ -863,7 +887,7 @@ document.addEventListener('click', async e => {
     else if (d.act === 'testprint') printTest(shop);
     else if (d.kot) {
       const o = orders?.active.find(x => x.pid === d.kot);
-      if (o) { markKot([o.pid]); printKitchen([{ order: o, lines: forKitchen(o) }], true); }
+      if (o) { markKot([o.pid]); printKitchen([{ order: o, lines: forKitchen(o) }], true, shop); }
     }
     else if (d.act === 'closeadd') { $('#addstaff').reset(); $('.error', $('#addstaff')).hidden = true; $('#addbox').open = false; }
     else if (d.staffpw) { const m = staffList.find(x => x.id === Number(d.staffpw)); if (m) staffPassword(m); }

@@ -92,7 +92,7 @@ function network(ip) {
 const clientIp = req => network((behindProxy && req.headers['x-forwarded-for']?.split(',').pop().trim()) || req.socket?.remoteAddress || '');
 
 // Turns away a flood from one network before it reaches the database. High, because a whole shop can share one Wi-Fi.
-const PER_MINUTE = 1500, CHANGES_PER_MINUTE = 300;
+const PER_MINUTE = 1500, CHANGES_PER_MINUTE = Number(process.env.BILLIT_CHANGES_PER_MINUTE) || 300;      // tests that make many changes raise it
 let hits = new Map(), minuteEnds = 0;
 function floodGuard(req) {
   const now = Date.now();
@@ -219,9 +219,12 @@ const canPay = s => !!(s.gateway_key || s.upi_id);
 const ownerShop = s => ({
   name: s.name, ownerName: s.owner_name, phone: s.phone, slug: s.slug, address: s.address, upiId: s.upi_id, upiName: s.upi_name,
   gstin: s.gstin, fssai: s.fssai, opens: s.opens, closes: s.closes, paused: !!s.paused, blocked: !!s.blocked, kind: s.shop_type, prepMin: s.prep_min,
-  payMode: s.pay_mode, tables: s.table_count, gstMode: s.gst_mode, gstRate: s.gst_rate, selfPay: !!s.self_pay, look: s.look, logo: logoOf(s),
+  payMode: s.pay_mode, tables: s.table_count, tableNames: namesOf(s), gstMode: s.gst_mode, gstRate: s.gst_rate, selfPay: !!s.self_pay, look: s.look, logo: logoOf(s),
   gateway: s.gateway_key ? { key: s.gateway_key, test: isTest(s), error: !!s.gateway_error } : null, hide: hideOf(s), kitchenSkip: skipOf(s),
 });
+// Tables keep their number inside Billit (1, 2, 3…); a shop can give them names like G1 or U3, shown wherever a table is.
+const namesOf = s => { try { const v = JSON.parse(s.table_names || '[]'); return Array.isArray(v) && v.length === s.table_count ? v : []; } catch { return []; } };
+const tableOf = (s, n) => (n ? `Table ${namesOf(s)[n - 1] || n}` : '');
 const skipOf = s => { try { const v = JSON.parse(s.kitchen_skip || '[]'); return Array.isArray(v) ? v.filter(x => typeof x === 'string') : []; } catch { return []; } };
 // Parts of the shop's screens the owner can hide. Hiding changes only what is shown; nothing stops working.
 const HIDEABLE = ['razorpay', 'look', 'gst', 'staff', 'printer', 'reports', 'advance', 'kitchen', 'unpaid'];
@@ -230,7 +233,7 @@ const isOpen = s => { const t = istTime(Date.now()); return t >= s.opens && t < 
 const publicShop = (s, locked) => ({
   name: s.name, slug: s.slug, address: s.address, phone: s.phone, opens: s.opens, closes: s.closes,
   open: isOpen(s), paused: !!s.paused || !!s.blocked || !!locked, upi: canPay(s), prepMin: s.prep_min, kind: s.shop_type,
-  payMode: s.pay_mode, tables: s.table_count, gst: { mode: s.gst_mode, rate: s.gst_rate }, selfPay: !!s.self_pay, look: s.look, logo: logoOf(s),
+  payMode: s.pay_mode, tables: s.table_count, tableNames: namesOf(s), gst: { mode: s.gst_mode, rate: s.gst_rate }, selfPay: !!s.self_pay, look: s.look, logo: logoOf(s),
 });
 const itemOut = i => ({
   id: i.id, category: i.category, name: i.name, description: i.description, diet: i.diet, variants: JSON.parse(i.variants),
@@ -736,7 +739,7 @@ on('GET', '/api/alerts', async ctx => {
   if (rows.length > 1) return { title: `${rows.length} new orders`, body: rows.slice(0, 8).map(o => '#' + o.token).join(', ') + (rows.length > 8 ? ' and more' : '') };
   const [o] = rows, lines = JSON.parse(o.lines);
   const food = lines.slice(0, 3).map(l => `${l.qty} × ${l.name}${l.variant ? ` (${l.variant})` : ''}`).join(', ') + (lines.length > 3 ? ` and ${lines.length - 3} more` : '');
-  const where = o.table_no ? `Table ${o.table_no} · ` : '';
+  const where = o.table_no ? `${tableOf(s, o.table_no)} · ` : '';
   return { title: `${where}New order #${o.token} · ₹${(o.total / 100).toLocaleString('en-IN')}`, body: `${food}\n${o.pay_method === 'later' ? (o.status === 'new' ? 'Pay later. Tap to accept it.' : 'Added to the bill.') : o.gateway_payment ? 'Payment confirmed.' : 'Customer says paid. Check your UPI app.'}` };
 });
 on('POST', '/api/alerts', async ctx => {
@@ -761,13 +764,27 @@ on('POST', '/api/alerts/test', async ctx => {
 // ---------- bills that are paid at the end ----------
 async function savePayments(s, b) {
   if (!PAY_MODES.includes(b.payMode)) fail(400, 'Choose how customers pay');
-  const tables = Number(b.tables ?? s.table_count), rate = Number(b.gstRate ?? s.gst_rate);
+  const names = tableNamesOf(b.tableNames, s);
+  const tables = names ? (names.length || Number(b.tables ?? s.table_count)) : Number(b.tables ?? s.table_count), rate = Number(b.gstRate ?? s.gst_rate);
   if (!Number.isInteger(tables) || tables < 0 || tables > 200) fail(400, 'Tables must be 0 to 200');
   if (!GST_MODES.includes(b.gstMode ?? s.gst_mode) || !GST_RATES.includes(rate)) fail(400, 'Choose a GST setting');
   if ((b.gstMode ?? s.gst_mode) !== 'none' && !str(b.gstin ?? s.gstin, 20, 'GSTIN', false)) fail(400, 'Add your GSTIN to show GST on bills');
   if (b.selfPay !== undefined && typeof b.selfPay !== 'boolean') fail(400, 'Choose who takes the payment');
-  await run('UPDATE shops SET pay_mode=?, table_count=?, gst_mode=?, gst_rate=?, self_pay=? WHERE id=?', b.payMode, tables, b.gstMode ?? s.gst_mode, rate,
-    b.selfPay === undefined ? s.self_pay : Number(b.selfPay), s.id);
+  // Names stay only while they match the number of tables; changing the number without names drops them.
+  const keepNames = names ? (names.length ? JSON.stringify(names) : '') : tables === s.table_count ? s.table_names : '';
+  await run('UPDATE shops SET pay_mode=?, table_count=?, gst_mode=?, gst_rate=?, self_pay=?, table_names=? WHERE id=?', b.payMode, tables, b.gstMode ?? s.gst_mode, rate,
+    b.selfPay === undefined ? s.self_pay : Number(b.selfPay), keepNames, s.id);
+}
+// Table names from the Shop tab: short, letters and numbers (G1, U3, 12A), each used once. [] clears them; undefined keeps them.
+function tableNamesOf(list, s) {
+  if (list === undefined) return null;
+  if (!Array.isArray(list) || list.length > 200) fail(400, 'Table names: up to 200');
+  const names = list.map(n => (typeof n === 'string' ? n.trim().toUpperCase() : ''));
+  const bad = names.find(n => !/^[A-Z0-9][A-Z0-9-]{0,5}$/.test(n));
+  if (bad !== undefined) fail(400, `Table names are up to 6 letters or numbers, like G1 or U3${bad ? `. Check "${bad.slice(0, 10)}"` : ''}`);
+  const twice = names.find((n, i) => names.indexOf(n) !== i);
+  if (twice) fail(400, `Table ${twice} is named twice`);
+  return names;
 }
 // What a bill adds up to, from its orders. Cancelled ones don't count.
 const COUNTED = "status IN ('new','open','paid','preparing','ready','collected','not_collected')";
@@ -797,7 +814,7 @@ async function billView(bill, s) {
       readyIn: ['paid', 'open'].includes(o.status) && o.ready_at ? Math.max(0, o.ready_at - now) : null })),
     subtotal: total - extra, tax, total, gst: rates.length === 1 ? { mode: rates[0].split(':')[0], rate: Number(rates[0].split(':')[1]) } : rates.length ? { mode: 'mixed' } : null,
     shop: { ...publicShop(s), gstin: s.gstin, fssai: s.fssai },
-    upi: payable ? { id: s.upi_id, name: s.upi_name || s.name, link: upiLink(s, { total, token: bill.table_no ? `Table ${bill.table_no}` : bill.name }) } : null,
+    upi: payable ? { id: s.upi_id, name: s.upi_name || s.name, link: upiLink(s, { total, token: bill.table_no ? tableOf(s, bill.table_no) : bill.name }) } : null,
   };
 }
 const billByPid = async pid => (await get('SELECT * FROM bills WHERE pid=?', pid)) || fail(404, 'Bill not found');
@@ -859,7 +876,7 @@ on('POST', '/api/bills/:pid/cancel', async ctx => {
     await run("UPDATE orders SET status='cancelled', seen=1, updated_at=? WHERE bill_id=? AND status IN ('new','open')", now, b.id);
     await run("UPDATE bills SET status='cancelled', updated_at=? WHERE id=?", now, b.id);
   });
-  await log(s.who, s.id, 'bill_cancelled', (bill.table_no ? `Table ${bill.table_no}` : bill.name) + by(s));
+  await log(s.who, s.id, 'bill_cancelled', (bill.table_no ? tableOf(s, bill.table_no) : bill.name) + by(s));
   return OK;
 });
 // Undo for a bill closed or cancelled by mistake, the same day.
@@ -874,8 +891,8 @@ on('POST', '/api/bills/:pid/reopen', async ctx => {
       await run("UPDATE orders SET status='open', paid_at=NULL, pay_method='later', updated_at=? WHERE bill_id=? AND status IN ('paid','cancelled') AND updated_at>=?", now, bill.id, bill.updated_at);
       await run("UPDATE bills SET status='open', paid_at=NULL, pay_method='', updated_at=? WHERE id=?", now, bill.id);
     });
-  } catch (e) { throw isDuplicate(e) ? new Fail(409, `Table ${bill.table_no} already has a new bill.`) : e; }
-  await log(s.who, s.id, 'bill_reopened', (bill.table_no ? `Table ${bill.table_no}` : bill.name) + (bill.status === 'paid' ? `, was paid ${rupees(paid)}` : '') + by(s));
+  } catch (e) { throw isDuplicate(e) ? new Fail(409, `${tableOf(s, bill.table_no)} already has a new bill.`) : e; }
+  await log(s.who, s.id, 'bill_reopened', (bill.table_no ? tableOf(s, bill.table_no) : bill.name) + (bill.status === 'paid' ? `, was paid ${rupees(paid)}` : '') + by(s));
   return OK;
 });
 
@@ -1116,7 +1133,7 @@ on('POST', '/api/orders/:pid/status', async ctx => {
   if (to === 'refunded') await log('owner', s.id, 'refunded', `#${o.token}`);
   // Taking food or a sale off the books is shown to the owner, with who did it.
   if (from === 'paid' && to === 'new') await log(s.who, s.id, 'sale_undone', `#${o.token}, ${rupees(o.total)}${by(s)}`);
-  if (from === 'open' && to === 'cancelled') await log(s.who, s.id, 'removed_from_bill', `#${o.token}, ${rupees(o.total)}${o.table_no ? `, Table ${o.table_no}` : ''}${by(s)}`);
+  if (from === 'open' && to === 'cancelled') await log(s.who, s.id, 'removed_from_bill', `#${o.token}, ${rupees(o.total)}${o.table_no ? `, ${tableOf(s, o.table_no)}` : ''}${by(s)}`);
   return OK;
 });
 // "+5 min" moves the time on, "Ready now" ends it, and a finished order can be brought back for a few more minutes.

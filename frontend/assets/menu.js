@@ -1,4 +1,4 @@
-import { $, esc, money, api, toast, newId, lastPath, dietTag, shopTitle, applyLook } from './common.js';
+import { $, esc, money, api, toast, newId, lastPath, dietTag, shopTitle, applyLook, tableName, tableOptions } from './common.js';
 import { draw, topping } from './art.js';
 
 const slug = lastPath();
@@ -167,7 +167,7 @@ function render() {
       ${!staff && shop.open && !closedOnline() ? `<p class="open">Open till ${clock(shop.closes)}</p>` : ''}
       ${show.length < 3 ? '' : `<div class="counter" aria-hidden="true">${show.map(i => `<span>${draw(i.name, i.category)}</span>`).join('')}</div>`}</header>
     <div class="info stack">${staff ? '<div class="note">Counter order: take the payment first, then add it here. <a href="/">Back to orders</a></div>' : ''}
-    ${table || bill ? `<div class="note ok">${table ? `<b>Table ${table}.</b> ` : ''}${bill ? `${staff ? 'Adding to this bill' : 'You have a bill open'}: <b class="num">${money(bill.total)}</b>. ${staff ? '' : `<a href="/b/${bill.pid}">See your bill</a>`}` : ''}</div>` : ''}
+    ${table || bill ? `<div class="note ok">${table ? `<b>Table ${esc(tableName(shop, table))}.</b> ` : ''}${bill ? `${staff ? 'Adding to this bill' : 'You have a bill open'}: <b class="num">${money(bill.total)}</b>. ${staff ? '' : `<a href="/b/${bill.pid}">See your bill</a>`}` : ''}</div>` : ''}
     <div id="mine"></div>
     ${staff ? '' : !shop.open ? `<div class="note warn"><b>The shop is closed right now.</b> You can order from ${clock(shop.opens)} to ${clock(shop.closes)}.</div>`
       : closedOnline() ? '<div class="note warn">The shop is not taking online orders right now. Please ask at the counter.</div>' : ''}
@@ -231,11 +231,13 @@ function checkout() {
     <div id="lines"></div>
     <div class="row between soft" id="gst"></div>
     <div class="row between total"><b>Total</b><b class="num" id="sum"></b></div>
-    ${!staff && shop.tables && !bill ? `<label>Table number <small>(written on your table. Leave empty for a parcel)</small><input name="table" type="number" inputmode="numeric" min="1" max="${shop.tables}" value="${table ?? ''}"></label>` : ''}
+    ${!staff && shop.tables && !bill ? (shop.tableNames.length ? `<label>Your table <small>(it is on the QR you scanned)</small><select name="table"><option value="">No table, it's a parcel</option>${tableOptions(shop, table)}</select></label>`
+      : `<label>Table number <small>(written on your table. Leave empty for a parcel)</small><input name="table" type="number" inputmode="numeric" min="1" max="${shop.tables}" value="${table ?? ''}"></label>`) : ''}
     <label>${staff ? 'Customer name' : 'Your name'}<input name="name" required maxlength="40" autocomplete="given-name" value="${staff ? (bill ? 'Waiter' : '') : esc(last.name)}"></label>
     ${staff && bill ? '' : staff ? `<div><label>Payment</label><div class="choice"><label><input type="radio" name="pay" value="upi" checked> Paid by UPI</label>
       <label><input type="radio" name="pay" value="cash"> Paid in cash</label><label><input type="radio" name="pay" value="later"> Pay later, on a bill</label></div></div>
-    ${shop.tables ? `<label>Table number <small>(optional)</small><input name="table" type="number" inputmode="numeric" min="1" max="${shop.tables}"></label>` : ''}
+    ${shop.tables ? (shop.tableNames.length ? `<label>Table <small>(optional)</small><select name="table"><option value="">No table</option>${tableOptions(shop)}</select></label>`
+      : `<label>Table number <small>(optional)</small><input name="table" type="number" inputmode="numeric" min="1" max="${shop.tables}"></label>`) : ''}
     <details><summary>For another day (optional)</summary><div class="stack" style="padding-top:10px">
       <label>Pickup date and time <small>(${clock(shop.opens)} to ${clock(shop.closes)})</small><input type="datetime-local" name="at" min="${toInput(Date.now())}" max="${toInput(Date.now() + 59 * 86400e3)}"></label>
       <label>Mobile number<input name="phone" type="tel" inputmode="numeric" autocomplete="off" maxlength="15"></label></div></details>` : ''}

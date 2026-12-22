@@ -1,5 +1,5 @@
 // The customer's bill when they pay at the end: every order on it, the total with GST, and how to pay.
-import { $, esc, money, api, toast, poll, beep, lastPath, when, lineText, shopTitle, applyLook } from './common.js';
+import { $, esc, money, api, toast, poll, beep, lastPath, when, lineText, shopTitle, applyLook, tableName } from './common.js';
 import { phone, APPS, appLink } from './upi.js';
 import { printBill } from './receipt.js';
 
@@ -17,11 +17,11 @@ function stateOf(o) {
 function render(d) {
   const { bill: b, shop, orders } = d, open = b.status === 'open', paid = b.status === 'paid';
   const half = d.gst?.mode === 'extra' || d.gst?.mode === 'included' ? d.gst.rate / 2 : 0;
-  document.title = `${b.table ? `Table ${b.table}` : 'Your bill'} · ${shop.name}`;
+  document.title = `${b.table ? `Table ${tableName(shop, b.table)}` : 'Your bill'} · ${shop.name}`;
   applyLook(shop);
   $('#app').innerHTML = `<header class="front plainfront"><h1>${shopTitle(shop)}</h1></header><div class="wrap stack">
     <p id="offline" class="note warn" hidden>No internet. This page may be out of date.</p>
-    <div class="card number center stack"><p class="soft">${paid ? 'Bill paid' : open ? 'Your bill so far' : 'Bill cancelled'}</p><p class="token num">${b.table ? `Table ${b.table}` : esc(b.name)}</p>
+    <div class="card number center stack"><p class="soft">${paid ? 'Bill paid' : open ? 'Your bill so far' : 'Bill cancelled'}</p><p class="token num">${b.table ? `Table ${esc(tableName(shop, b.table))}` : esc(b.name)}</p>
       ${open && !orders.some(o => o.status === 'new') && orders.length ? '' : ''}</div>
     ${open ? `<a class="btn primary full" href="/s/${esc(shop.slug)}${b.table ? `?t=${b.table}` : ''}">Add more items</a>` : ''}
     ${orders.map(o => { const [text, cls] = stateOf(o); return `<div class="card stack ${['cancelled', 'expired', 'refunded'].includes(o.status) ? 'out' : ''}">

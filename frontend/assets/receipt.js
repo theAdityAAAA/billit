@@ -1,6 +1,6 @@
 // Prints a bill on the shop's receipt printer: a table's whole bill, or one order. Uses the browser's own print window,
 // so any printer this phone or computer can print to works, USB, Wi-Fi or Bluetooth. Thermal receipt rolls are 58 mm or 80 mm wide.
-import { esc } from './common.js';
+import { esc, tableName } from './common.js';
 
 const KEY = 'billit-printer';
 export const printer = () => {
@@ -69,7 +69,7 @@ function receipt({ shop, table, name, tokens, billNo, at, orders, state, copy })
     ${address.map(a => `<p>${esc(a)}</p>`).join('')}${shop.phone ? `<p>Contact No: ${esc(shop.phone)}</p>` : ''}
     ${shop.gstin ? `<p>GSTIN: ${esc(shop.gstin)}</p>` : ''}${copy ? '<p><b>COPY</b></p>' : ''}
     <hr>${name ? `<p class="l">Name: ${esc(name)}</p><hr>` : ''}
-    <table class="rc-meta"><tr><td>Date: ${dmy(at)}</td><td class="r"><b>${table ? `Dine In: ${table}` : 'Parcel'}</b></td></tr>
+    <table class="rc-meta"><tr><td>Date: ${dmy(at)}</td><td class="r"><b>${table ? `Dine In: ${esc(tableName(shop, table))}` : 'Parcel'}</b></td></tr>
     <tr><td><b>Token No.: ${tokens.map(esc).join(', ')}</b></td><td class="r">${billNo ? `Bill No.: ${esc(billNo)}` : ''}</td></tr></table>
     <hr><table class="rc-items"><thead><tr><th>Item</th><th class="r">Qty.</th><th class="r">Price</th><th class="r">Amount</th></tr></thead><tbody>
     ${lines.map(l => `<tr><td>${esc(l.name)}${l.variant ? ` (${esc(l.variant)})` : ''}</td><td class="r">${l.qty}</td><td class="r">${rs(l.price)}</td><td class="r">${rs(l.price * l.qty)}</td></tr>`).join('')}
@@ -121,15 +121,15 @@ export function printOrder(o, shop) {
 // Kitchen tickets: what to cook, big and clear, with no prices. Only the lines that go to the kitchen. Several new orders
 // print together, one after the other, with a line to tear along between them.
 const ticketTime = ms => new Date(ms).toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: 'numeric', minute: '2-digit' });
-const ticket = ({ order: o, lines }, again) => `<div class="kt">
+const ticket = ({ order: o, lines }, again, shop) => `<div class="kt">
     <p class="kt-head">KITCHEN${again ? ' · REPRINT' : ''}</p>
-    <p class="kt-where">${o.table ? `TABLE ${o.table}` : o.payMethod === 'later' ? esc(o.name).toUpperCase() : 'PARCEL'}</p>
+    <p class="kt-where">${o.table ? `TABLE ${esc(tableName(shop, o.table))}` : o.payMethod === 'later' ? esc(o.name).toUpperCase() : 'PARCEL'}</p>
     <p>#${esc(o.token)} · ${esc(o.name)} · ${ticketTime(Date.now())}</p>${o.pickupAt ? `<p><b>For ${ticketTime(o.pickupAt)}</b></p>` : ''}
     <hr><table>${lines.map(l => `<tr><td class="kt-qty">${l.qty} ×</td><td><b>${esc(l.name)}</b>${l.variant ? `<br>${esc(l.variant)}` : ''}${l.note ? `<br><i>“${esc(l.note)}”</i>` : ''}</td></tr>`).join('')}</table>
     <hr><p>${lines.reduce((n, l) => n + l.qty, 0)} item${lines.reduce((n, l) => n + l.qty, 0) === 1 ? '' : 's'}</p></div>`;
-export function printKitchen(tickets, again = false) {
+export function printKitchen(tickets, again = false, shop = null) {
   if (!tickets.length) return;
-  send(`<div class="rc kts">${tickets.map(t => ticket(t, again)).join('<p class="kt-cut">- - - - - - tear here - - - - - -</p>')}</div>`);
+  send(`<div class="rc kts">${tickets.map(t => ticket(t, again, shop)).join('<p class="kt-cut">- - - - - - tear here - - - - - -</p>')}</div>`);
 }
 
 // So the owner can check the paper width and that the printer works, without a real order.

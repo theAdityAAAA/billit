@@ -69,3 +69,8 @@ export function beep() {
 
 export const lineText = l => `${l.qty} × ${esc(l.name)}${l.variant ? ` (${esc(l.variant)})` : ''}`;
 export const dietTag = d => (d === 'eggless' ? '<span class="tag ok">Eggless</span>' : d === 'egg' ? '<span class="tag warn">Contains egg</span>' : '');
+
+// A table's name as the shop calls it: G1, U3… or just its number when the shop hasn't named its tables.
+export const tableName = (shop, n) => (n ? String(shop?.tableNames?.[n - 1] || n) : '');
+// The table choices for a form: named tables in the shop's order, else 1 to the number of tables.
+export const tableOptions = (shop, chosen) => Array.from({ length: shop.tables }, (_, i) => `<option value="${i + 1}" ${chosen === i + 1 ? 'selected' : ''}>${esc(tableName(shop, i + 1))}</option>`).join('');

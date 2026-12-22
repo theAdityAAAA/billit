@@ -7,7 +7,7 @@ import path from 'node:path';
 import { keep } from './jar.js';
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'billit-'));
-Object.assign(process.env, { DATA_DIR: dir, ADMIN_PASSWORD: 'team-password', BASE_URL: '', TRUST_PROXY: '', BILLIT_RAZORPAY_KEY_ID: '', BILLIT_RAZORPAY_KEY_SECRET: '' });
+Object.assign(process.env, { DATA_DIR: dir, ADMIN_PASSWORD: 'team-password', BASE_URL: '', TRUST_PROXY: '', BILLIT_RAZORPAY_KEY_ID: '', BILLIT_RAZORPAY_KEY_SECRET: '', BILLIT_CHANGES_PER_MINUTE: '5000' });
 let db, server, base, slug, dal, n = 0;
 // Each client is one phone, with its own cookies.
 const client = () => {
@@ -466,6 +466,40 @@ test("a table's QR opens the menu with its table number; only real tables, only 
   for (const bad of ['?t=0', '?t=11', '?t=abc', '?t=5.5', '?t=-1', '?t=', '?t=0005'])
     assert.equal((await qr(ck, bad)).status, 400, bad);
   assert.equal((await qr('', '?t=5')).status, 401);
+});
+
+test('a shop names its tables, like G1 or U3; the names follow the table everywhere', async () => {
+  const neha = client();
+  assert.equal((await neha('POST', '/api/login', { phone: '9123456780', password: reg.password })).status, 200);
+  const base = { name: 'Number Cafe', opens: '00:00', closes: '23:59', upiId: reg.upiId, payMode: 'later', tables: 10, gstMode: 'none', gstRate: 5 };
+  const names = ['G1', 'G2', 'C1', 'U1', 'o1'];
+  let r = await neha('PUT', '/api/shop', { ...base, tableNames: names });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  let shop = (await neha('GET', '/api/me')).data.shop;
+  assert.equal(shop.tables, 5);      // the names set the number of tables
+  assert.deepEqual(shop.tableNames, ['G1', 'G2', 'C1', 'U1', 'O1']);
+  const cs = shop.slug;
+  assert.deepEqual((await guest('GET', `/api/s/${cs}`)).data.shop.tableNames, ['G1', 'G2', 'C1', 'U1', 'O1']);
+  for (const bad of [['G1', 'g1'], ['G 1'], [''], ['TOOLONG7'], 'G1', [5], Array(201).fill('A')])
+    assert.equal((await neha('PUT', '/api/shop', { ...base, tableNames: bad })).status, 400, JSON.stringify(bad).slice(0, 40));
+  // Orders still use the table's place in the list; messages use its name.
+  const tea = (await neha('GET', '/api/me')).data.menu[0].id;
+  const o = (await guest('POST', `/api/s/${cs}/orders`, { clientKey: 'tn1', device: 'tn1', name: 'Asha', items: [{ id: tea, variant: '', qty: 1 }], expectedTotal: 2000, pay: 'later', table: 4 })).data;
+  assert.equal((await guest('POST', `/api/s/${cs}/orders`, { clientKey: 'tn2', device: 'tn2', name: 'Asha', items: [{ id: tea, variant: '', qty: 1 }], expectedTotal: 2000, pay: 'later', table: 6 })).status, 400);
+  assert.equal((await guest('GET', `/api/b/${o.bill}`)).data.bill.table, 4);
+  assert.equal((await neha('POST', `/api/bills/${o.bill}/cancel`, {})).status, 200);
+  assert.match((await logs('bill_cancelled')).at(-1), /^Table U1/);
+  // Leaving names out keeps them; a new number of tables without names drops them; [] clears them.
+  assert.equal((await neha('PUT', '/api/shop', { ...base, tables: 5 })).status, 200);
+  assert.deepEqual((await neha('GET', '/api/me')).data.shop.tableNames, ['G1', 'G2', 'C1', 'U1', 'O1']);
+  assert.equal((await neha('PUT', '/api/shop', { ...base, tables: 6 })).status, 200);
+  shop = (await neha('GET', '/api/me')).data.shop;
+  assert.deepEqual([shop.tables, shop.tableNames], [6, []]);
+  assert.equal((await neha('PUT', '/api/shop', { ...base, tables: 3, tableNames: ['A1', 'A2', 'A3'] })).status, 200);
+  assert.equal((await neha('PUT', '/api/shop', { ...base, tables: 3, tableNames: [] })).status, 200);
+  shop = (await neha('GET', '/api/me')).data.shop;
+  assert.deepEqual([shop.tables, shop.tableNames], [3, []]);
+  assert.equal((await neha('PUT', '/api/shop', { ...base })).status, 200);
 });
 
 test('the admin export has staff but never their passwords', async () => {
