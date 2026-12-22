@@ -219,13 +219,15 @@ const canPay = s => !!(s.gateway_key || s.upi_id);
 const ownerShop = s => ({
   name: s.name, ownerName: s.owner_name, phone: s.phone, slug: s.slug, address: s.address, upiId: s.upi_id, upiName: s.upi_name,
   gstin: s.gstin, fssai: s.fssai, opens: s.opens, closes: s.closes, paused: !!s.paused, blocked: !!s.blocked, kind: s.shop_type, prepMin: s.prep_min,
-  payMode: s.pay_mode, tables: s.table_count, tableNames: namesOf(s), gstMode: s.gst_mode, gstRate: s.gst_rate, selfPay: !!s.self_pay, look: s.look, logo: logoOf(s),
+  payMode: s.pay_mode, tables: s.table_count, tableNames: namesOf(s), gstMode: s.gst_mode, gstRate: s.gst_rate, selfPay: selfPayOf(s), extras: !!s.extras, look: s.look, logo: logoOf(s),
   gateway: s.gateway_key ? { key: s.gateway_key, test: isTest(s), error: !!s.gateway_error } : null, hide: hideOf(s), kitchenSkip: skipOf(s),
 });
 // Tables keep their number inside Billit (1, 2, 3…); a shop can give them names like G1 or U3, shown wherever a table is.
-const namesOf = s => { try { const v = JSON.parse(s.table_names || '[]'); return Array.isArray(v) && v.length === s.table_count ? v : []; } catch { return []; } };
+// Table names, own payments and kitchen/counter tickets are extras the Billit team turns on per shop. Off, they act as if unset.
+const selfPayOf = s => !!(s.extras && s.self_pay);
+const namesOf = s => { if (!s.extras) return []; try { const v = JSON.parse(s.table_names || '[]'); return Array.isArray(v) && v.length === s.table_count ? v : []; } catch { return []; } };
 const tableOf = (s, n) => (n ? `Table ${namesOf(s)[n - 1] || n}` : '');
-const skipOf = s => { try { const v = JSON.parse(s.kitchen_skip || '[]'); return Array.isArray(v) ? v.filter(x => typeof x === 'string') : []; } catch { return []; } };
+const skipOf = s => { if (!s.extras) return []; try { const v = JSON.parse(s.kitchen_skip || '[]'); return Array.isArray(v) ? v.filter(x => typeof x === 'string') : []; } catch { return []; } };
 // Parts of the shop's screens the owner can hide. Hiding changes only what is shown; nothing stops working.
 const HIDEABLE = ['razorpay', 'look', 'gst', 'staff', 'printer', 'reports', 'advance', 'kitchen', 'unpaid'];
 const hideOf = s => (s.hide ? s.hide.split(',').filter(k => HIDEABLE.includes(k)) : []);
@@ -233,7 +235,7 @@ const isOpen = s => { const t = istTime(Date.now()); return t >= s.opens && t < 
 const publicShop = (s, locked) => ({
   name: s.name, slug: s.slug, address: s.address, phone: s.phone, opens: s.opens, closes: s.closes,
   open: isOpen(s), paused: !!s.paused || !!s.blocked || !!locked, upi: canPay(s), prepMin: s.prep_min, kind: s.shop_type,
-  payMode: s.pay_mode, tables: s.table_count, tableNames: namesOf(s), gst: { mode: s.gst_mode, rate: s.gst_rate }, selfPay: !!s.self_pay, look: s.look, logo: logoOf(s),
+  payMode: s.pay_mode, tables: s.table_count, tableNames: namesOf(s), gst: { mode: s.gst_mode, rate: s.gst_rate }, selfPay: selfPayOf(s), look: s.look, logo: logoOf(s),
 });
 const itemOut = i => ({
   id: i.id, category: i.category, name: i.name, description: i.description, diet: i.diet, variants: JSON.parse(i.variants),
@@ -241,7 +243,7 @@ const itemOut = i => ({
 });
 const orderOut = o => ({
   pid: o.pid, token: o.token, name: o.name, phone: o.phone, lines: JSON.parse(o.lines), total: o.total, payMethod: o.pay_method,
-  status: o.status, pickupAt: o.pickup_at, utr: o.utr, claimed: !!o.claimed_at, paidAt: o.paid_at, readyAt: o.ready_at, table: o.table_no, billId: o.bill_id, billNo: o.bill_no || null, tax: o.tax, gst: o.gst, seen: !!o.seen, verified: !!o.gateway_payment,
+  status: o.status, pickupAt: o.pickup_at, utr: o.utr, claimed: !!o.claimed_at, paidAt: o.paid_at, readyAt: o.ready_at, table: o.table_no, billId: o.bill_id, billNo: o.bill_no || null, kotSeq: o.kot_seq || 0, tax: o.tax, gst: o.gst, seen: !!o.seen, verified: !!o.gateway_payment,
   createdAt: o.created_at, updatedAt: o.updated_at,
 });
 const menuOf = async shopId => (await all('SELECT * FROM items WHERE shop_id=? AND deleted=0 ORDER BY id', shopId)).map(itemOut);
@@ -662,6 +664,7 @@ on('POST', '/api/pause', async ctx => { await run('UPDATE shops SET paused=? WHE
 // Which categories are left off kitchen tickets and the kitchen screen. Everything else goes to the kitchen.
 on('PUT', '/api/shop/kitchen', async ctx => {
   const s = await owner(ctx), list = ctx.body.skip;
+  if (!s.extras) fail(403, 'Kitchen tickets are not turned on for this shop');
   if (!Array.isArray(list) || list.length > MAX_ITEMS || !list.every(c => typeof c === 'string')) fail(400, 'Choose the categories');
   const skip = [...new Set(list.map(c => str(c, 40, 'Category')))];
   await run('UPDATE shops SET kitchen_skip=? WHERE id=?', JSON.stringify(skip), s.id);
@@ -764,11 +767,13 @@ on('POST', '/api/alerts/test', async ctx => {
 // ---------- bills that are paid at the end ----------
 async function savePayments(s, b) {
   if (!PAY_MODES.includes(b.payMode)) fail(400, 'Choose how customers pay');
-  const names = tableNamesOf(b.tableNames, s);
+  // Without extras, table names and "we take payment ourselves" are left as they are.
+  const names = s.extras ? tableNamesOf(b.tableNames, s) : null;
   const tables = names ? (names.length || Number(b.tables ?? s.table_count)) : Number(b.tables ?? s.table_count), rate = Number(b.gstRate ?? s.gst_rate);
   if (!Number.isInteger(tables) || tables < 0 || tables > 200) fail(400, 'Tables must be 0 to 200');
   if (!GST_MODES.includes(b.gstMode ?? s.gst_mode) || !GST_RATES.includes(rate)) fail(400, 'Choose a GST setting');
   if ((b.gstMode ?? s.gst_mode) !== 'none' && !str(b.gstin ?? s.gstin, 20, 'GSTIN', false)) fail(400, 'Add your GSTIN to show GST on bills');
+  if (!s.extras) b = { ...b, selfPay: undefined };
   if (b.selfPay !== undefined && typeof b.selfPay !== 'boolean') fail(400, 'Choose who takes the payment');
   // Names stay only while they match the number of tables; changing the number without names drops them.
   const keepNames = names ? (names.length ? JSON.stringify(names) : '') : tables === s.table_count ? s.table_names : '';
@@ -807,7 +812,7 @@ async function billView(bill, s) {
   const total = counted.reduce((n, o) => n + o.total, 0), tax = counted.reduce((n, o) => n + o.tax, 0);
   const extra = counted.filter(o => o.gst.startsWith('extra')).reduce((n, o) => n + o.tax, 0);
   const rates = [...new Set(counted.map(o => o.gst).filter(Boolean))];
-  const payable = bill.status === 'open' && total > 0 && !!s.upi_id && !s.blocked && !s.self_pay;
+  const payable = bill.status === 'open' && total > 0 && !!s.upi_id && !s.blocked && !selfPayOf(s);
   return {
     bill: { pid: bill.pid, billNo: bill.bill_no || null, table: bill.table_no, name: bill.name, status: bill.status, claimed: !!bill.claimed_at, payMethod: bill.pay_method, paidAt: bill.paid_at, createdAt: bill.created_at },
     orders: rows.map(o => ({ pid: o.pid, token: o.token, name: o.name, status: o.status, lines: JSON.parse(o.lines), total: o.total, tax: o.tax, gst: o.gst, createdAt: o.created_at,
@@ -836,7 +841,7 @@ on('POST', '/api/b/:pid/claim', async ctx => {
 on('POST', '/api/bills/:pid/close', async ctx => {
   const { s, bill } = await myBill(ctx), method = ctx.body.method, now = Date.now();
   // 'own': the shop took the payment itself, at its counter. Only for shops that chose that.
-  if (!['cash', 'upi'].includes(method) && !(method === 'own' && s.self_pay)) fail(400, 'Choose cash or UPI');
+  if (!['cash', 'upi'].includes(method) && !(method === 'own' && selfPayOf(s))) fail(400, 'Choose cash or UPI');
   await tx(async () => {
     const b = await get('SELECT * FROM bills WHERE id=? FOR UPDATE', bill.id);
     if (b.status !== 'open') fail(409, 'This bill was just changed on another screen.');
@@ -867,6 +872,20 @@ on('POST', '/api/print/:kind/:pid', async ctx => {
       : !row.bill_id && SALE.includes(`'${row.status}'`);
     return { billNo: sale ? await nextBillNo(table, row.id, s.id) : null };
   });
+});
+// One button prints an order's tickets again: the device with the kitchen printer prints the kitchen's food, the one with
+// the counter printer the drinks and desserts. Each device sees the count go up and prints its own part once.
+on('POST', '/api/orders/:pid/reprint', async ctx => {
+  const s = await member(ctx);
+  if (!s.extras) fail(403, 'Kitchen tickets are not turned on for this shop');
+  await limit('kot:' + s.id, 300, HOUR, 'Too many reprints. Please wait a few minutes.');
+  const o = await get("UPDATE orders SET kot_seq=kot_seq+1 WHERE pid=? AND shop_id=? AND status IN ('paid','open') RETURNING kot_seq, token, table_no", String(ctx.params.pid), s.id);
+  if (!o) {
+    await get('SELECT id FROM orders WHERE pid=? AND shop_id=?', String(ctx.params.pid), s.id) || fail(404, 'Order not found');
+    fail(409, 'This order is not being made any more, so it has no tickets to print.');
+  }
+  await log(s.who, s.id, 'tickets_reprinted', `Token ${o.token}${o.table_no ? `, ${tableOf(s, o.table_no)}` : ''}${by(s)}`);
+  return { kotSeq: o.kot_seq };
 });
 on('POST', '/api/bills/:pid/cancel', async ctx => {
   const { s, bill } = await myBill(ctx), now = Date.now();
@@ -1156,6 +1175,7 @@ on('GET', '/api/qr', async ctx => {
   if (!s.qr_at) await run('UPDATE shops SET qr_at=? WHERE id=?', Date.now(), s.id);
   // A table's own QR opens the menu with its table number filled in (?t=5). Customers can still change it.
   const t = ctx.url.searchParams.get('t');
+  if (t !== null && !s.extras) fail(403, 'Table QR codes are not turned on for this shop');
   if (t !== null && !(/^\d{1,3}$/.test(t) && Number(t) >= 1 && Number(t) <= s.table_count)) fail(400, 'No such table');
   return svg(ctx, `${origin(ctx.req)}/s/${s.slug}${t ? `?t=${Number(t)}` : ''}`);
 });
@@ -1286,7 +1306,7 @@ on('GET', '/api/admin', async ctx => {
     shops: shops.map(s => ({
       id: s.id, name: s.name, kind: KINDS[s.shop_type]?.[0] || '', slug: s.slug, ownerName: s.owner_name, phone: s.phone, address: s.address, upiId: s.upi_id, until: plan.paidUntil(s), free: !s.paid_until, locked: isLocked(s),
       auto: s.gateway_key ? (isTest(s) ? 'test' : 'live') : '',
-      blocked: !!s.blocked, createdAt: s.created_at, items: s.items, orders: s.orders, today: s.today, sales: s.sales, unpaid: s.unpaid,
+      blocked: !!s.blocked, extras: !!s.extras, createdAt: s.created_at, items: s.items, orders: s.orders, today: s.today, sales: s.sales, unpaid: s.unpaid,
       stage: s.orders ? 'Taking orders' : !s.items ? 'No menu yet' : !canPay(s) ? 'No UPI ID' : !s.qr_at ? 'QR not opened' : 'Waiting for first order',
     })),
     plans: { ready: !!billitKeys(), test: !!billitKeys()?.id.startsWith('rzp_test_'), price: plan.PRICE, month: income.month },
@@ -1307,6 +1327,13 @@ on('POST', '/api/admin/shops/:id/block', async ctx => {
   const s = await anyShop(ctx), b = ctx.body.blocked ? 1 : 0;
   await run('UPDATE shops SET blocked=? WHERE id=?', b, s.id);
   await log('admin', s.id, b ? 'blocked' : 'unblocked');
+  return OK;
+});
+// Extras: table names, own payments, kitchen and counter tickets. Only the Billit team turns them on.
+on('POST', '/api/admin/shops/:id/extras', async ctx => {
+  const s = await anyShop(ctx);
+  if (typeof ctx.body.on !== 'boolean') fail(400, 'Choose on or off');
+  await tx(async () => { await run('UPDATE shops SET extras=? WHERE id=?', ctx.body.on ? 1 : 0, s.id); await log('admin', s.id, ctx.body.on ? 'extras_on' : 'extras_off', ''); });
   return OK;
 });
 on('POST', '/api/admin/shops/:id/extend', async ctx => {

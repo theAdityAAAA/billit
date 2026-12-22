@@ -129,7 +129,7 @@ const ticket = ({ order: o, lines, kind = 'kitchen' }, again, shop) => `<div cla
     <hr><p>${lines.reduce((n, l) => n + l.qty, 0)} item${lines.reduce((n, l) => n + l.qty, 0) === 1 ? '' : 's'}</p></div>`;
 export function printKitchen(tickets, again = false, shop = null) {
   if (!tickets.length) return;
-  send(`<div class="rc kts">${tickets.map(t => ticket(t, again, shop)).join('<p class="kt-cut">- - - - - - tear here - - - - - -</p>')}</div>`);
+  send(`<div class="rc kts">${tickets.map(t => ticket(t, again || !!t.again, shop)).join('<p class="kt-cut">- - - - - - tear here - - - - - -</p>')}</div>`);
 }
 
 // So the owner can check the paper width and that the printer works, without a real order.

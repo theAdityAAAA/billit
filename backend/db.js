@@ -121,6 +121,11 @@ ALTER TABLE orders ADD COLUMN IF NOT EXISTS bill_no INTEGER`;
 const SELFPAY = `ALTER TABLE shops ADD COLUMN IF NOT EXISTS self_pay INTEGER NOT NULL DEFAULT 0`;
 // Names the shop gives its tables, like G1 or U3, in table order. Empty means tables are just numbered 1, 2, 3.
 const TABLENAMES = `ALTER TABLE shops ADD COLUMN IF NOT EXISTS table_names TEXT NOT NULL DEFAULT ''`;
+// Extra features the Billit team turns on for a shop (table names, own payments, kitchen and counter tickets),
+// and how many times staff asked for an order's tickets to print again.
+const EXTRAS = `ALTER TABLE shops ADD COLUMN IF NOT EXISTS extras INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS kot_seq INTEGER NOT NULL DEFAULT 0;
+UPDATE shops SET extras=1 WHERE self_pay=1 OR table_names<>'' OR kitchen_skip<>'[]'`;      // shops already using them keep them
 const TABLES = ['shops', 'items', 'orders', 'counters', 'sessions', 'limits', 'reports', 'log', 'photos'];
 
 async function connect() {
@@ -185,7 +190,8 @@ async function open() {
     EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='shops' AND column_name='kitchen_skip') AS kitchen,
     EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='orders' AND column_name='bill_no') AS billno,
     EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='shops' AND column_name='self_pay') AS selfpay,
-    EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='shops' AND column_name='table_names') AS tablenames`);
+    EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='shops' AND column_name='table_names') AS tablenames,
+    EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='orders' AND column_name='kot_seq') AS extras`);
   if (!rows[0].ok) {
     await conn.tx(async c => {
       await c.query('SELECT pg_advisory_xact_lock(7240115)');      // two servers starting at once must not both create tables
@@ -194,7 +200,7 @@ async function open() {
       for (const t of TABLES) await c.query(`ALTER TABLE ${t} ENABLE ROW LEVEL SECURITY`);
     });
   }
-  for (const [done, changes] of [[rows[0].payments, PAYMENTS], [rows[0].plans, PLANS], [rows[0].alerts, ALERTS], [rows[0].timers, TIMERS], [rows[0].bills, BILLS], [rows[0].looks, LOOKS], [rows[0].staff, STAFF], [rows[0].activity, ACTIVITY], [rows[0].kitchen, KITCHEN], [rows[0].billno, BILLNO], [rows[0].selfpay, SELFPAY], [rows[0].tablenames, TABLENAMES]]) {
+  for (const [done, changes] of [[rows[0].payments, PAYMENTS], [rows[0].plans, PLANS], [rows[0].alerts, ALERTS], [rows[0].timers, TIMERS], [rows[0].bills, BILLS], [rows[0].looks, LOOKS], [rows[0].staff, STAFF], [rows[0].activity, ACTIVITY], [rows[0].kitchen, KITCHEN], [rows[0].billno, BILLNO], [rows[0].selfpay, SELFPAY], [rows[0].tablenames, TABLENAMES], [rows[0].extras, EXTRAS]]) {
     if (done) continue;
     await conn.tx(async c => {
       await c.query('SELECT pg_advisory_xact_lock(7240115)');

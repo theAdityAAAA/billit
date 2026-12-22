@@ -26,6 +26,10 @@ const add = (who, body) => who('POST', '/api/staff', { name: 'Ravi', phone: '900
 // Like real staff, each person keeps using their own phone unless a test needs another one.
 const phones = {};
 const login = async (phone, password, fresh = false) => { const c = fresh ? client() : (phones[phone] ??= client()); return { c, r: await c('POST', '/api/login', { phone, password }) }; };
+const base0 = () => base;
+const cookieFor = async phone => { const r = await fetch(base + '/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ phone, password: OWNER_PW }) }); return r.headers.getSetCookie().map(x => x.split(';')[0]).join('; '); };
+// What a customer pays for a cart, with GST added on top if an earlier test turned that on.
+const priced = async paise => { const { gst } = (await guest('GET', `/api/s/${slug}`)).data.shop; return gst.mode === 'extra' ? paise + Math.round(paise * gst.rate / 100) : paise; };
 const order = over => guest('POST', `/api/s/${slug}/orders`, { clientKey: 'k' + ++n, device: 'd' + n, name: 'Asha', items: [{ id: dal, variant: '', qty: 1 }], expectedTotal: 18000, pay: 'later', table: 3, ...over });
 const logs = async action => (await db.all('SELECT detail FROM log WHERE action=? ORDER BY id', action)).map(r => r.detail);
 
@@ -38,6 +42,7 @@ before(async () => {
   assert.equal((await other('POST', '/api/register', { ...reg, name: 'Other Cafe', ownerName: 'Meera', phone: '9876543211' })).status, 200);
   assert.equal((await owner('PUT', '/api/shop', { name: reg.name, opens: '00:00', closes: '23:59', upiId: reg.upiId, payMode: 'both', tables: 10, gstMode: 'none', gstRate: 5 })).status, 200);
   slug = (await owner('GET', '/api/me')).data.shop.slug;
+  await db.run('UPDATE shops SET extras=1 WHERE slug=?', slug);      // table names, own payments, tickets: turned on by the Billit team
   dal = (await owner('POST', '/api/items', { category: 'Main', name: 'Dal Tadka', variants: [{ label: '', price: 180 }] })).data.id;
 });
 after(async () => { server.close(); server.closeAllConnections(); await db.close(); fs.rmSync(dir, { recursive: true, force: true }); });
@@ -428,6 +433,7 @@ test('a shop that takes payment itself closes bills instead of marking them paid
   assert.equal((await neha('POST', '/api/login', { phone: '9123456780', password: reg.password })).status, 200);
   const base = { name: 'Number Cafe', opens: '00:00', closes: '23:59', upiId: reg.upiId, payMode: 'later', tables: 10, gstMode: 'none', gstRate: 5 };
   const cs = (await neha('GET', '/api/me')).data.shop.slug, tea = (await neha('GET', '/api/me')).data.menu[0].id;
+  await db.run('UPDATE shops SET extras=1 WHERE slug=?', cs);
   const put = k => guest('POST', `/api/s/${cs}/orders`, { clientKey: k, device: k, name: 'Asha', items: [{ id: tea, variant: '', qty: 1 }], expectedTotal: 2000, pay: 'later', table: 7 });
   const a = (await put('sp1')).data;
   await neha('POST', `/api/orders/${a.pid}/status`, { from: 'new', to: 'open' });
@@ -510,4 +516,69 @@ test('the admin export has staff but never their passwords', async () => {
   assert.ok(Array.isArray(r.data.staff) && r.data.staff.length >= 1);
   assert.ok(r.data.staff.every(m => !('pass' in m)));
   assert.ok(r.data.shops.every(s => !('pass' in s)));
+});
+
+test('extras stay off until the Billit team turns them on, and only the team can', async () => {
+  const me = (await other('GET', '/api/me')).data.shop, oslug = me.slug;
+  assert.equal(me.extras, false);
+  const base = { name: 'Other Cafe', opens: '00:00', closes: '23:59', upiId: reg.upiId, payMode: 'later', tables: 4, gstMode: 'none', gstRate: 5, password: OWNER_PW };
+  // Asking for them does nothing: saved settings stay plain, and the extra routes refuse.
+  assert.equal((await other('PUT', '/api/shop', { ...base, selfPay: true, tableNames: ['A1', 'A2'] })).status, 200);
+  let shop = (await other('GET', '/api/me')).data.shop;
+  assert.equal(shop.selfPay, false); assert.deepEqual(shop.tableNames, []); assert.equal(shop.tables, 4);
+  assert.equal((await other('PUT', '/api/shop/kitchen', { skip: ['Main'] })).status, 403);
+  const qr = await fetch(base0() + '/api/qr?t=1', { headers: { cookie: await cookieFor('9876543211') } });
+  assert.equal(qr.status, 403);
+  const tea = (await other('POST', '/api/items', { category: 'Drinks', name: 'Tea', variants: [{ label: '', price: 20 }] })).data.id;
+  const o = (await guest('POST', `/api/s/${oslug}/orders`, { clientKey: 'ex1', device: 'ex1', name: 'Asha', items: [{ id: tea, variant: '', qty: 1 }], expectedTotal: 2000, pay: 'later', table: 2 })).data;
+  assert.equal((await other('POST', `/api/orders/${o.pid}/status`, { from: 'new', to: 'open' })).status, 200);
+  assert.equal((await other('POST', `/api/orders/${o.pid}/reprint`, {})).status, 403);
+  assert.equal((await other('POST', `/api/bills/${o.bill}/close`, { method: 'own' })).status, 400);
+  // Only the admin turns them on.
+  assert.equal((await other('POST', `/api/admin/shops/1/extras`, { on: true })).status, 401);
+  const a = client();
+  assert.equal((await a('POST', '/api/admin/login', { password: 'team-password' })).status, 200);
+  const id = (await a('GET', '/api/admin')).data.shops.find(x => x.slug === oslug).id;
+  assert.equal((await a('POST', `/api/admin/shops/${id}/extras`, { on: 'yes' })).status, 400);
+  assert.equal((await a('POST', `/api/admin/shops/99999/extras`, { on: true })).status, 404);
+  assert.equal((await a('POST', `/api/admin/shops/${id}/extras`, { on: true })).status, 200);
+  assert.equal((await a('GET', '/api/admin')).data.shops.find(x => x.slug === oslug).extras, true);
+  shop = (await other('GET', '/api/me')).data.shop;
+  assert.equal(shop.extras, true); assert.equal(shop.selfPay, false);      // turning extras on changes no setting by itself
+  assert.equal((await other('PUT', '/api/shop/kitchen', { skip: ['Drinks'] })).status, 200);
+  assert.equal((await other('PUT', '/api/shop', { ...base, selfPay: true, tableNames: ['A1', 'A2', 'A3', 'A4'] })).status, 200);
+  shop = (await other('GET', '/api/me')).data.shop;
+  assert.equal(shop.selfPay, true); assert.deepEqual(shop.tableNames, ['A1', 'A2', 'A3', 'A4']);
+  // Turned off again, the shop goes back to plain bills, and its choices come back if it is turned on later.
+  assert.equal((await a('POST', `/api/admin/shops/${id}/extras`, { on: false })).status, 200);
+  shop = (await other('GET', '/api/me')).data.shop;
+  assert.equal(shop.selfPay, false); assert.deepEqual(shop.tableNames, []); assert.deepEqual(shop.kitchenSkip, []);
+  assert.deepEqual((await logs('extras_on')).length, 1); assert.deepEqual((await logs('extras_off')).length, 1);
+});
+
+test("one button prints an order's tickets again on every printer, only while it is being made", async () => {
+  const roti = (await owner('POST', '/api/items', { category: 'Breads', name: 'Roti', variants: [{ label: '', price: 15 }] })).data.id;
+  const a = (await order({ clientKey: 'rp1', items: [{ id: roti, variant: '', qty: 2 }], expectedTotal: await priced(3000) })).data;
+  assert.ok(a.pid, JSON.stringify(a));
+  const ticketCount = async pid => (await owner('GET', '/api/orders')).data.active.concat((await owner('GET', '/api/orders')).data.done).find(x => x.pid === pid)?.kotSeq;
+  assert.equal((await owner('POST', `/api/orders/${a.pid}/reprint`, {})).status, 409);      // not accepted yet: nothing printed to repeat
+  assert.equal((await owner('POST', `/api/orders/${a.pid}/status`, { from: 'new', to: 'open' })).status, 200);
+  assert.equal(await ticketCount(a.pid), 0);
+  let r = await owner('POST', `/api/orders/${a.pid}/reprint`, {});
+  assert.equal(r.status, 200); assert.equal(r.data.kotSeq, 1);
+  assert.equal((await owner('POST', `/api/orders/${a.pid}/reprint`, {})).data.kotSeq, 2);
+  assert.equal(await ticketCount(a.pid), 2);
+  // Staff can, other shops and strangers cannot, and unknown orders are not found.
+  await add(owner, { name: 'Kiran', phone: '9000000077' });
+  const { c: kiran } = await login('9000000077', 'tea-and-toast-7');
+  assert.equal((await kiran('POST', `/api/orders/${a.pid}/reprint`, {})).data.kotSeq, 3);
+  assert.ok([403, 404].includes((await other('POST', `/api/orders/${a.pid}/reprint`, {})).status));
+  assert.equal(await ticketCount(a.pid), 3);      // nothing they tried counted
+  assert.equal((await guest('POST', `/api/orders/${a.pid}/reprint`, {})).status, 401);
+  assert.equal((await owner('POST', '/api/orders/nope/reprint', {})).status, 404);
+  const seen = await logs('tickets_reprinted');
+  assert.ok(seen.some(d => d.includes('by Kiran')));
+  // Once it is off the kitchen's list (removed from the bill), it has nothing to reprint.
+  assert.equal((await owner('POST', `/api/orders/${a.pid}/status`, { from: 'open', to: 'cancelled' })).status, 200);
+  assert.equal((await owner('POST', `/api/orders/${a.pid}/reprint`, {})).status, 409);
 });

@@ -196,7 +196,7 @@ function orderCard(o) {
     ${timing && !advance ? `<div class="timer"><span class="soft">Ready in</span><b class="num" data-until="${o.readyAt}">${mmss(left(o.readyAt))}</b></div>
       <div class="row"><button class="grow" data-time="${o.pid}" data-minutes="5">+5 min</button><button class="primary grow" data-time="${o.pid}" data-done="1">Ready now</button></div>` : ''}
     ${['paid', 'open'].includes(o.status) && !timing ? `<div class="row"><button class="plain" data-time="${o.pid}" data-minutes="5">Bring back for 5 min</button></div>` : ''}
-    ${['paid', 'open'].includes(o.status) && (forKitchen(o).length || (forCounter(o).length && shop.kitchenSkip.length)) ? `<div class="row">${forKitchen(o).length ? `<button class="plain" data-kot="${o.pid}">Kitchen ticket</button>` : ''}${forCounter(o).length && shop.kitchenSkip.length ? `<button class="plain" data-kot="${o.pid}" data-kind="counter">Counter ticket</button>` : ''}</div>` : ''}
+    ${shop.extras && ['paid', 'open'].includes(o.status) && o.lines.length ? `<div class="row"><button class="plain" data-reprint="${o.pid}">${ticketLabel(o)}</button></div>` : ''}
     ${o.status === 'open' && view !== 'kitchen' ? `<div class="row"><button class="plain danger" data-pid="${o.pid}" data-from="open" data-to="cancelled">Remove from bill</button></div>` : ''}
     <div class="row" style="margin-top:10px">${actions.map(([to, label, cls]) => `<button class="${cls} grow" data-pid="${o.pid}" data-from="${o.status}" data-to="${to}">${label}</button>`).join('')}</div>
     ${printable && view !== 'kitchen' ? `<div class="row"><button class="plain" data-printorder="${o.pid}">Print bill</button>${canRefund ? `<button class="plain danger" data-pid="${o.pid}" data-from="${o.status}" data-to="refunded">Refunded</button>` : ''}</div>` : ''}
@@ -479,7 +479,7 @@ function drawQr() {
   $('#main').innerHTML = `<div class="stack">
     ${temporary ? '<p class="note warn noprint"><b>Test QR only. Do not print this one.</b> Billit is running on a temporary address, so this QR will stop working. Print it after Billit has its permanent web address.</p>' : ''}
     ${shop.upiId || shop.gateway || shop.payMode !== 'now' ? '' : '<p class="note noprint">You have not added a UPI ID, so customers cannot order yet. Add it in the Shop tab.</p>'}
-    ${shop.tables ? `<div class="card stack noprint"><div class="row"><label class="grow">QR to print<select id="qrpick">
+    ${shop.tables && shop.extras ? `<div class="card stack noprint"><div class="row"><label class="grow">QR to print<select id="qrpick">
         <option value="shop">One QR for the whole shop (customers type their table number)</option>
         <option value="all">Every table (${shop.tables}), each with its ${shop.tableNames.length ? 'name' : 'number'}</option>
         ${Array.from({ length: shop.tables }, (_, i) => `<option value="${i + 1}">Table ${esc(tableName(shop, i + 1))} only</option>`).join('')}</select></label>
@@ -617,7 +617,7 @@ const DID = {
   upi_changed: 'UPI ID changed', phone_changed: 'Mobile number changed', gateway_connected: 'Razorpay connected', gateway_removed: 'Razorpay disconnected',
   refunded: 'Order refunded', plan_paid: 'Billit plan paid', plan_extended: 'Months added by the Billit team', blocked: 'Shop blocked', unblocked: 'Shop unblocked',
   staff_added: 'Staff added', staff_removed: 'Staff removed', staff_password_reset: 'New password for staff', bill_cancelled: 'Bill cancelled',
-  bill_reopened: 'Bill opened again', sale_undone: 'Sale undone', removed_from_bill: 'Removed from a bill',
+  bill_reopened: 'Bill opened again', sale_undone: 'Sale undone', removed_from_bill: 'Removed from a bill', tickets_reprinted: 'Tickets printed again',
 };
 const WATCH = ['upi_changed', 'phone_changed', 'password_reset', 'sale_undone', 'removed_from_bill', 'bill_cancelled', 'gateway_removed'];
 const activityCard = () => `<details class="card" id="activity"><summary><h2 style="display:inline">Recent activity</h2></summary>
@@ -647,23 +647,38 @@ const LINES = { kitchen: forKitchen, counter: forCounter };
 // On the phone or computer by the kitchen printer, a ticket prints for each order as soon as it is being made:
 // paid, accepted onto a table's bill, or entered at the counter. Each order prints once on this device.
 const KOT = { kitchen: 'billit-kot-printed', counter: 'billit-cot-printed' };
-const printedKot = (kind = 'kitchen') => { try { return JSON.parse(localStorage.getItem(KOT[kind])) || {}; } catch { return {}; } };
-function markKot(pids, kind = 'kitchen') {
-  const now = Date.now(), seen = Object.fromEntries(Object.entries(printedKot(kind)).filter(([, t]) => t > now - 2 * 86400e3));
-  for (const pid of pids) seen[pid] = now;
-  localStorage.setItem(KOT[kind], JSON.stringify(seen));
+// Each entry is { t: when, s: the order's reprint count when it printed }. Older entries were just the time.
+const printedKot = (kind = 'kitchen') => {
+  let v; try { v = JSON.parse(localStorage.getItem(KOT[kind])) || {}; } catch { v = {}; }
+  return Object.fromEntries(Object.entries(v).map(([pid, e]) => [pid, typeof e === 'number' ? { t: e, s: 0 } : { t: Number(e?.t) || 0, s: Number(e?.s) || 0 }]));
+};
+function markKot(list, kind = 'kitchen') {
+  const now = Date.now(), seen = Object.fromEntries(Object.entries(printedKot(kind)).filter(([, e]) => e.t > now - 3 * 86400e3));
+  for (const o of list) seen[o.pid] = { t: now, s: Math.max(o.kotSeq || 0, seen[o.pid]?.s || 0) };
+  try { localStorage.setItem(KOT[kind], JSON.stringify(seen)); } catch { /* storage full or blocked: tickets may print again */ }
 }
 const cooking = () => (orders?.active || []).filter(o => ['paid', 'open'].includes(o.status) && !(o.pickupAt >= orders.tomorrow));
+// Orders still being made, including ones whose timer has run out, for "print the tickets again".
+const making = () => [...(orders?.active || []), ...(orders?.done || [])].filter(o => ['paid', 'open'].includes(o.status));
+const ticketLabel = o => {
+  const k = forKitchen(o).length, c = forCounter(o).length;
+  return k && c ? 'Print kitchen & counter tickets' : c ? 'Print counter ticket' : 'Print kitchen ticket';
+};
 // The kitchen's device prints the kitchen food; the counter's device prints the drinks and desserts. One device can do both.
 function kitchenTickets() {
   const p = printer();
   if (!orders || !(p.kitchen || p.counter)) return;
   const tickets = [];
   for (const kind of ['kitchen', 'counter']) {
-    if (!p[kind]) continue;
-    const seen = printedKot(kind), fresh = cooking().filter(o => !seen[o.pid] && (o.pickupAt || o.createdAt > Date.now() + skew - 6 * 3600e3));
-    markKot(fresh.map(o => o.pid), kind);      // before printing, so the next refresh can't print them twice
-    tickets.push(...fresh.map(o => ({ order: o, lines: LINES[kind](o), kind })).filter(t => t.lines.length));
+    if (!p[kind] || !shop.extras) continue;
+    const seen = printedKot(kind);
+    const fresh = cooking().filter(o => !seen[o.pid] && (o.pickupAt || o.createdAt > Date.now() + skew - 6 * 3600e3));
+    // Asked to print again (on any phone or computer): the count went up since this device last printed it.
+    const again = making().filter(o => !fresh.includes(o) && (o.kotSeq || 0) > (seen[o.pid]?.s ?? 0));
+    markKot([...fresh, ...again], kind);      // before printing, so the next refresh can't print them twice
+    for (const [list, re] of [[fresh, false], [again, true]]) {
+      tickets.push(...list.map(o => ({ order: o, lines: LINES[kind](o), kind, again: re })).filter(t => t.lines.length));
+    }
   }
   if (tickets.length) printKitchen(tickets, false, shop);
 }
@@ -673,8 +688,9 @@ const printerCard = () => { const p = printer(); return `<div class="card stack"
   <p class="soft">Print bills on a receipt printer connected to this phone or computer. Choose the printer once in the print window, and the browser remembers it.</p></div>
   <label>Paper width<select data-printer="width"><option value="80" ${p.width === 80 ? 'selected' : ''}>80 mm (3 inch), most counter printers</option><option value="58" ${p.width === 58 ? 'selected' : ''}>58 mm (2 inch), small and Bluetooth printers</option><option value="210" ${p.width === 210 ? 'selected' : ''}>A4, an ordinary office printer</option></select></label>
   <label class="toggle"><span><b>Print the bill when it is paid</b><small>Only on this phone or computer</small></span><input type="checkbox" role="switch" data-printer="auto" ${p.auto ? 'checked' : ''}></label>
-  <label class="toggle"><span><b>Print kitchen tickets for new orders</b><small>The kitchen's food, as soon as an order is accepted. Turn on on the device with the kitchen printer</small></span><input type="checkbox" role="switch" data-printer="kitchen" ${p.kitchen ? 'checked' : ''}></label>
-  <label class="toggle"><span><b>Print counter tickets for new orders</b><small>Only the items kept out of the kitchen, like drinks and desserts. Turn on on the device with the counter printer</small></span><input type="checkbox" role="switch" data-printer="counter" ${p.counter ? 'checked' : ''}></label>
+  ${shop.extras ? `<label class="toggle"><span><b>Print kitchen tickets for new orders</b><small>The kitchen's food, as soon as an order is accepted. Turn on only on the device connected to the <b>Kitchen 1</b> printer</small></span><input type="checkbox" role="switch" data-printer="kitchen" ${p.kitchen ? 'checked' : ''}></label>
+  <label class="toggle"><span><b>Print counter tickets for new orders</b><small>Only the items kept out of the kitchen, like drinks and desserts. Turn on only on the device connected to the <b>Bill printer</b></small></span><input type="checkbox" role="switch" data-printer="counter" ${p.counter ? 'checked' : ''}></label>
+  <p class="soft">In the print window, choose <b>Kitchen 1</b> on the kitchen's device and <b>Bill printer</b> on the counter's. Each device remembers its own.</p>` : ''}
   <p class="soft">To print without pressing Print each time, use Chrome on a computer started with kiosk printing. Ask the Billit team to set it up.</p>
   <button data-act="testprint">Print a test bill</button>
   <details><summary>How to connect a printer</summary><ul class="soft">
@@ -744,9 +760,9 @@ function drawShop() {
       <h2 style="margin-top:8px">Payments and bills</h2>
       <label>How customers pay<select name="payMode">${[['now', 'Pay now by UPI (the order reaches you after payment)'], ['later', 'Pay at the counter (orders come straight in, paid at the end)'], ['both', 'Customer chooses']].map(([k, v]) => `<option value="${k}" ${k === s.payMode ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
       <label>Number of tables <small>(0 if you have none. Write a number on each table. Customers type it, and each table gets one bill)</small><input name="tables" type="number" inputmode="numeric" min="0" max="200" required value="${s.tables}"></label>
-      <label>Table names <small>(optional, like G1-G5, C1-C5, U1-U8, O1-O2. Leave empty to number them 1, 2, 3)</small><input name="tableNamesText" maxlength="800" autocapitalize="characters" value="${esc(rangesOf(s.tableNames))}"></label>
+      <label ${s.extras ? '' : 'hidden'}>Table names <small>(optional, like G1-G5, C1-C5, U1-U8, O1-O2. Leave empty to number them 1, 2, 3)</small><input name="tableNamesText" maxlength="800" autocapitalize="characters" value="${esc(rangesOf(s.tableNames))}"></label>
       <p id="tabletip" class="note warn" role="status" ${needTables(s.kind, s.payMode, s.tables) ? '' : 'hidden'}>${TABLE_TIP}</p>
-      <label>When a table's bill is done<select name="selfPay"><option value="0" ${s.selfPay ? '' : 'selected'}>Staff mark it paid by cash or UPI</option><option value="1" ${s.selfPay ? 'selected' : ''}>We take payment ourselves. Staff just close the bill</option></select></label>
+      <label ${s.extras ? '' : 'hidden'}>When a table's bill is done<select name="selfPay"><option value="0" ${s.selfPay ? '' : 'selected'}>Staff mark it paid by cash or UPI</option><option value="1" ${s.selfPay ? 'selected' : ''}>We take payment ourselves. Staff just close the bill</option></select></label>
       <div id="gstbox" class="stack" ${hid('gst') ? 'hidden' : ''}><div class="row"><label class="grow">GST on bills<select name="gstMode">${[['none', 'No GST'], ['included', 'Included in my prices'], ['extra', 'Added on top of my prices']].map(([k, v]) => `<option value="${k}" ${k === s.gstMode ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
         <label class="grow">GST rate<select name="gstRate">${[5, 12, 18].map(r => `<option value="${r}" ${r === s.gstRate ? 'selected' : ''}>${r}%</option>`).join('')}</select></label></div>
       <p class="soft">Most restaurants charge 5% on top. Ask your CA which applies to you.</p>
@@ -756,7 +772,7 @@ function drawShop() {
     ${hid('look') ? '' : lookCard(s)}
     ${alertCard()}
     ${hid('printer') ? '' : printerCard()}
-    ${hid('printer') ? '' : kitchenCard()}
+    ${hid('printer') || !shop.extras ? '' : kitchenCard()}
     ${hid('staff') ? '' : staffCard()}
     ${hid('razorpay') ? '' : gatewayCard(s)}
     ${activityCard()}
@@ -895,10 +911,23 @@ document.addEventListener('click', async e => {
       if (o) { b.disabled = true; try { const { billNo } = await api('POST', `/api/print/order/${o.pid}`, {}); printOrder({ ...o, billNo }, shop); } finally { b.disabled = false; } }
     }
     else if (d.act === 'testprint') printTest(shop);
-    else if (d.kot) {
-      const o = orders?.active.find(x => x.pid === d.kot);
-      const kind = d.kind === 'counter' ? 'counter' : 'kitchen';
-      if (o) { markKot([o.pid], kind); printKitchen([{ order: o, lines: LINES[kind](o), kind }], true, shop); }
+    else if (d.reprint) {
+      // Asks every printer device to print its part again. This device prints straight away if it has a printer on.
+      const o = making().find(x => x.pid === d.reprint);
+      if (!o) { toast('This order is not being made any more.'); return; }
+      b.disabled = true;
+      try {
+        const { kotSeq } = await api('POST', `/api/orders/${o.pid}/reprint`, {});
+        o.kotSeq = kotSeq;
+        kitchenTickets();
+        const p = printer(), kinds = ['kitchen', 'counter'].filter(kind => LINES[kind](o).length);
+        const here = kinds.filter(kind => p[kind]), away = kinds.filter(kind => !p[kind]);
+        const NAME = { kitchen: 'Kitchen 1', counter: 'the Bill printer' };
+        toast(!away.length ? 'Printing the tickets again'
+          : !here.length ? `Sent to ${away.map(kind => NAME[kind]).join(' and ')}. It prints on the phone or computer that has it turned on.`
+          : `Printing the ${here[0]} ticket here. The ${away[0]} ticket goes to ${NAME[away[0]]}.`);
+      } catch (e2) { toast(e2.message); if (e2.status === 409) refresh(); }
+      finally { b.disabled = false; }
     }
     else if (d.act === 'closeadd') { $('#addstaff').reset(); $('.error', $('#addstaff')).hidden = true; $('#addbox').open = false; }
     else if (d.staffpw) { const m = staffList.find(x => x.id === Number(d.staffpw)); if (m) staffPassword(m); }
@@ -941,7 +970,7 @@ document.addEventListener('change', async e => {
   const set = e.target.dataset.printer;
   if (set === 'kitchen' || set === 'counter') {
     // Starting now: orders already being made are not printed again.
-    if (e.target.checked) markKot(cooking().map(o => o.pid), set);
+    if (e.target.checked) markKot(making(), set);
     setPrinter({ [set]: e.target.checked });
     toast(e.target.checked ? `New orders will print ${set} tickets on this device` : `${set === 'kitchen' ? 'Kitchen' : 'Counter'} tickets are off on this device`);
     return;

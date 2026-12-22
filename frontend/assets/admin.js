@@ -26,11 +26,11 @@ const shopRows = () => {
     <td class="num">${s.today} today<br><span class="soft">${s.orders} in total</span></td><td class="num">${money(s.sales)}<br><span class="soft">${s.unpaid} never paid</span></td>
     <td>${day(s.createdAt)}</td>
     <td><span class="tag ${s.locked ? 'bad' : s.free ? '' : 'ok'}">${s.locked ? 'Locked' : s.free ? 'Free' : 'Active'}</span><br><span class="soft">till ${day(s.until)}</span><br><button class="plain" data-extend="${s.id}">Add months</button></td>
-    <td><a class="btn plain" href="/s/${esc(s.slug)}" target="_blank">View</a><button class="plain" data-reset="${s.id}">Reset password</button><button class="plain danger" data-block="${s.id}">${s.blocked ? 'Unblock' : 'Block'}</button></td></tr>`).join('')
+    <td><a class="btn plain" href="/s/${esc(s.slug)}" target="_blank">View</a><button class="plain" data-reset="${s.id}">Reset password</button><button class="plain" data-extras="${s.id}" title="Table names, own payments, kitchen and counter tickets">${s.extras ? 'Extras: on' : 'Extras: off'}</button><button class="plain danger" data-block="${s.id}">${s.blocked ? 'Unblock' : 'Block'}</button></td></tr>`).join('')
     || '<tr><td colspan="8" class="soft">No shops match.</td></tr>';
 };
 
-const ACTION = { sale_undone: 'Sale undone', removed_from_bill: 'Removed from a bill', staff_added: 'Staff added', staff_removed: 'Staff removed', staff_password_reset: 'Staff password reset by owner', bill_cancelled: 'Bill cancelled', bill_reopened: 'Bill opened again', registered: 'Shop registered', upi_changed: 'UPI ID changed', gateway_connected: 'Razorpay connected', gateway_removed: 'Razorpay disconnected', refunded: 'Order refunded', plan_paid: 'Plan paid', plan_extended: 'Months added by the team', phone_changed: 'Mobile number changed', blocked: 'Shop blocked', unblocked: 'Shop unblocked', password_reset: 'Password reset', logged_in: 'Admin logged in', login_failed: 'Wrong admin password tried', report_resolved: 'Report resolved', data_downloaded: 'All data downloaded' };
+const ACTION = { sale_undone: 'Sale undone', removed_from_bill: 'Removed from a bill', staff_added: 'Staff added', staff_removed: 'Staff removed', staff_password_reset: 'Staff password reset by owner', bill_cancelled: 'Bill cancelled', bill_reopened: 'Bill opened again', registered: 'Shop registered', upi_changed: 'UPI ID changed', gateway_connected: 'Razorpay connected', gateway_removed: 'Razorpay disconnected', refunded: 'Order refunded', plan_paid: 'Plan paid', plan_extended: 'Months added by the team', phone_changed: 'Mobile number changed', extras_on: 'Extras turned on', extras_off: 'Extras turned off', tickets_reprinted: 'Tickets printed again', blocked: 'Shop blocked', unblocked: 'Shop unblocked', password_reset: 'Password reset', logged_in: 'Admin logged in', login_failed: 'Wrong admin password tried', report_resolved: 'Report resolved', data_downloaded: 'All data downloaded' };
 function draw() {
   const s = data.shops, sum = k => s.reduce((a, x) => a + x[k], 0), open = data.reports.filter(r => !r.resolved).length;
   $('#app').innerHTML = `<div class="wrap wide stack"><div class="row between"><h1>Billit team</h1><div class="row"><a class="btn" href="/api/admin/export" download>Download all data</a><button data-act="refresh">Refresh</button><button data-act="logout">Log out</button></div></div>
@@ -52,7 +52,7 @@ function draw() {
 document.addEventListener('click', async e => {
   const b = e.target.closest('button');
   if (!b || !data) return;
-  const d = b.dataset, shop = data.shops.find(s => s.id === Number(d.block || d.reset || d.extend));
+  const d = b.dataset, shop = data.shops.find(s => s.id === Number(d.block || d.reset || d.extend || d.extras));
   try {
     if (d.act === 'refresh') await load();
     else if (d.act === 'logout') { await api('POST', '/api/admin/logout', {}); location.reload(); }
@@ -71,6 +71,11 @@ document.addEventListener('click', async e => {
       await api('POST', `/api/admin/shops/${shop.id}/extend`, { months: Number(n) });
       await load();
       toast(`Added to ${shop.name}`);
+    } else if (d.extras) {
+      if (!confirm(`${shop.extras ? 'Turn off' : 'Turn on'} extras for ${shop.name}? Extras are table names, "we take payment ourselves", and kitchen and counter tickets.`)) return;
+      await api('POST', `/api/admin/shops/${shop.id}/extras`, { on: !shop.extras });
+      await load();
+      toast(`Extras ${shop.extras ? 'off' : 'on'} for ${shop.name}`);
     } else if (d.resolve) { await api('POST', `/api/admin/reports/${d.resolve}/resolve`, {}); await load(); }
   } catch (e2) { toast(e2.message); }
 });
