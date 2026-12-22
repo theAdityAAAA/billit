@@ -454,6 +454,20 @@ test('a shop that takes payment itself closes bills instead of marking them paid
   assert.equal((await neha('GET', '/api/me')).data.shop.selfPay, false);
 });
 
+test("a table's QR opens the menu with its table number; only real tables, only the shop", async () => {
+  const qr = async (who, q) => { const r = await fetch(base + '/api/qr' + q, { headers: { cookie: who } }); return { status: r.status, body: await r.text() }; };
+  const me = await owner('GET', '/api/me');
+  assert.equal(me.status, 200);
+  const cookieOf = async () => { const c = []; const r = await fetch(base + '/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ phone: reg.phone, password: OWNER_PW }) }); for (const x of r.headers.getSetCookie()) c.push(x.split(';')[0]); return c.join('; '); };
+  const ck = await cookieOf();
+  const whole = await qr(ck, ''), five = await qr(ck, '?t=5'), ten = await qr(ck, '?t=10');
+  assert.equal(whole.status, 200); assert.equal(five.status, 200); assert.equal(ten.status, 200);
+  assert.notEqual(whole.body, five.body); assert.notEqual(five.body, ten.body);
+  for (const bad of ['?t=0', '?t=11', '?t=abc', '?t=5.5', '?t=-1', '?t=', '?t=0005'])
+    assert.equal((await qr(ck, bad)).status, 400, bad);
+  assert.equal((await qr('', '?t=5')).status, 401);
+});
+
 test('the admin export has staff but never their passwords', async () => {
   const a = client();
   assert.equal((await a('POST', '/api/admin/login', { password: 'team-password' })).status, 200);

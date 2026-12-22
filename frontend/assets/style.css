@@ -128,6 +128,12 @@ tr + tr td { border-top: 1px solid var(--line); }
 .poster .scan { align-self: stretch; background: var(--brand); color: #fff; font-size: calc(11 * var(--u)); font-weight: 900; line-height: 1; padding-block: calc(3.2 * var(--u)); white-space: nowrap; }
 .poster .code { flex: 1 1 0; min-height: 0; width: 92%; object-fit: contain; }
 .poster .how { font-size: calc(4.6 * var(--u)); font-weight: 700; }
+.poster .tableno { font-size: calc(10 * var(--u)); font-weight: 900; line-height: 1; letter-spacing: .02em; padding: calc(1.5 * var(--u)) calc(5 * var(--u)); border: calc(.8 * var(--u)) solid currentColor; border-radius: calc(2.5 * var(--u)); }
+.poster.classic .tableno { font-family: Playfair, Georgia, serif; font-weight: 700; color: #8a6128; }
+/* several QR codes on screen: a grid of small previews */
+.posters.many { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 12px; }
+.posters.many .qpage { display: contents; }
+.posters.many .poster { width: 100%; }
 .poster .by { display: flex; justify-content: center; align-items: center; gap: calc(2 * var(--u)); }
 .poster .by .logo { width: auto; height: calc(7 * var(--u)); }
 .poster .plogo { display: block; height: calc(16 * var(--u)); width: auto; max-width: 80cqw; object-fit: contain; margin-top: calc(-3 * var(--u)); }
@@ -160,6 +166,14 @@ tr + tr td { border-top: 1px solid var(--line); }
   .wrap:has(.poster) { max-width: none; padding: 0; }
   .poster { width: 100%; height: 99vh; aspect-ratio: auto; margin: 0 !important; border: 0; border-radius: 0; break-inside: avoid; }
   .poster + .poster { break-before: page; }
+  /* each printed page holds one poster, or four for table stands (cut along the dashed lines) */
+  #posters { margin: 0 !important; }      /* the screen's spacing above would push each poster onto a second page */
+  .posters.many { display: block; }
+  .posters.many .qpage { display: block; break-after: page; }
+  .posters.many .qpage:last-child { break-after: auto; }
+  .posters.small .qpage { display: grid; grid-template: 1fr 1fr / 1fr 1fr; height: 99vh; }
+  .posters.small .poster { height: 100%; outline: 1px dashed #999; outline-offset: -1px; }
+  .posters.small .poster + .poster { break-before: auto; }
 }
 .logo { display: block; height: 44px; width: auto; }
 .logo.small { display: inline-block; height: 18px; vertical-align: -2px; margin-left: 4px; }

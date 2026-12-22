@@ -178,10 +178,11 @@ test('only staff can add any item at any price, and tables must exist', async ()
   assert.equal(v.total, 24000);
 });
 
-test('there is one QR for the whole shop', async () => {
+test('the shop has one QR for everyone, and each table can have its own that fills in its number', async () => {
   const login = await fetch(base + '/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ phone: reg.phone, password: reg.password }) });
   const cookie = login.headers.get('set-cookie').split(';')[0], qr = q => fetch(`${base}/api/qr${q}`, { headers: { cookie } }).then(r => r.text());
-  assert.equal(await qr('?t=3'), await qr(''));
+  assert.notEqual(await qr('?t=3'), await qr(''));
+  assert.equal(await qr(''), await qr(''));
 });
 
 test('one phone cannot flood a shop with bills', async () => {

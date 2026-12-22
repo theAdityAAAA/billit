@@ -218,6 +218,7 @@ function drawBills() {
       <div class="row"><button class="primary grow" data-bill="${b.pid}" data-paid="cash">Paid: Cash</button><button class="primary grow" data-bill="${b.pid}" data-paid="upi">Paid: UPI</button></div>
       <button class="plain danger" data-bill="${b.pid}" data-cancelbill="1">Cancel bill</button>`
     : `<p><span class="tag ${b.status === 'paid' ? 'ok' : ''}">${b.status === 'paid' ? `${b.payMethod === 'own' ? 'Closed' : `Paid by ${b.payMethod === 'upi' ? 'UPI' : 'cash'}`} at ${time(b.paidAt)}` : 'Cancelled'}</span></p>
+      ${b.status === 'paid' && shop.selfPay ? `<button class="full" data-bill="${b.pid}" data-addmore="1">Add more items</button>` : ''}
       <div class="row">${b.status === 'paid' ? `<button class="plain" data-printbill="${b.pid}">Print bill</button>` : ''}<a class="btn plain" href="/b/${b.pid}" target="_blank">See bill</a><button class="plain" data-bill="${b.pid}" data-reopen="1">Open again</button></div>`}</article>`;
   return `${shop.payMode === 'now' ? '<p class="note">Customers pay when they order. To let them pay at the end, change "How customers pay" in the Shop tab.</p>' : ''}
     ${needTables(shop.kind, shop.payMode, shop.tables) ? `<p class="note warn">${TABLE_TIP.replace('tap Save', 'tap Save in the Shop tab')}</p>` : ''}
@@ -461,17 +462,36 @@ function reviewMenu(d, items, failed, fromPhoto) {
 }
 
 // ---------- QR ----------
+// Which QR to print: the whole shop, one table, or every table; and full-page posters or four on a page for table stands.
+const qr = { pick: 'shop', size: 'big' };
+const posterOf = t => `<div class="poster ${shop.look === 'classic' ? 'classic' : ''}"><div><h2>${shop.logo ? `<img class="plogo" src="${esc(shop.logo)}" alt="${esc(shop.name)}">` : esc(shop.name)}</h2>${t ? `<p class="tableno">TABLE NO. ${t}</p>` : ''}<p class="scan">SCAN TO ORDER</p><img class="code" src="/api/qr${t ? `?t=${t}` : ''}" alt="QR code for ${t ? `table ${t}` : 'your menu'}">
+      <p class="how">Open your phone camera and point it here</p><p>${shop.payMode === 'now' ? 'Choose your food and pay by UPI.' : shop.payMode === 'later' ? 'Choose your food. Pay when you are done.' : 'Choose your food. Pay now or at the end.'} No app needed.</p><p class="by">Ordering by <img class="logo" src="/logo.svg" alt="Billit"></p></div></div>`;
+function posters() {
+  const n = shop.tables, pick = n ? qr.pick : 'shop';
+  const list = pick === 'all' ? Array.from({ length: n }, (_, i) => i + 1) : pick === 'shop' || Number(pick) > n ? [null] : [Number(pick)];
+  const per = qr.size === 'small' && list.length > 1 ? 4 : 1, pages = [];
+  for (let i = 0; i < list.length; i += per) pages.push(list.slice(i, i + per));
+  return `<div class="posters ${per > 1 ? 'small' : ''} ${list.length > 1 ? 'many' : ''}">${pages.map(p => `<div class="qpage">${p.map(posterOf).join('')}</div>`).join('')}</div>`;
+}
 function drawQr() {
   const host = new URL(links.shopUrl).hostname;
   const temporary = /^(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)|trycloudflare\.com$|ngrok/.test(host);
   $('#main').innerHTML = `<div class="stack">
     ${temporary ? '<p class="note warn noprint"><b>Test QR only. Do not print this one.</b> Billit is running on a temporary address, so this QR will stop working. Print it after Billit has its permanent web address.</p>' : ''}
     ${shop.upiId || shop.gateway || shop.payMode !== 'now' ? '' : '<p class="note noprint">You have not added a UPI ID, so customers cannot order yet. Add it in the Shop tab.</p>'}
-    ${shop.tables ? '<p class="note noprint">One QR for the whole shop. Put a copy on each table, and write the table number on every table. Customers type that number when they order.</p>' : ''}
-    <div class="poster ${shop.look === 'classic' ? 'classic' : ''}"><div><h2>${shop.logo ? `<img class="plogo" src="${esc(shop.logo)}" alt="${esc(shop.name)}">` : esc(shop.name)}</h2><p class="scan">SCAN TO ORDER</p><img class="code" src="/api/qr" alt="QR code for your menu">
-      <p class="how">Open your phone camera and point it here</p><p>${shop.payMode === 'now' ? 'Choose your food and pay by UPI.' : shop.payMode === 'later' ? 'Choose your food. Pay when you are done.' : 'Choose your food. Pay now or at the end.'} No app needed.</p><p class="by">Ordering by <img class="logo" src="/logo.svg" alt="Billit"></p></div></div>
+    ${shop.tables ? `<div class="card stack noprint"><div class="row"><label class="grow">QR to print<select id="qrpick">
+        <option value="shop">One QR for the whole shop (customers type their table number)</option>
+        <option value="all">Every table, 1 to ${shop.tables}, each with its number</option>
+        ${Array.from({ length: shop.tables }, (_, i) => `<option value="${i + 1}">Table ${i + 1} only</option>`).join('')}</select></label>
+        <label class="grow">Size<select id="qrsize"><option value="big">Full page</option><option value="small">4 on a page, for table stands</option></select></label></div>
+        <p class="soft">A table's QR shows its number and fills it in for the customer, so nobody has to type it.</p></div>` : ''}
+    <div id="posters">${posters()}</div>
     <div class="row noprint"><button class="primary grow" data-act="print">Print</button><a class="btn grow" href="${esc(links.shopUrl)}" target="_blank">Open customer page</a></div>
     <div class="card noprint"><h3>Token screen</h3><p class="soft">Open this on a TV or spare phone so customers can see which orders are ready.</p><p class="pre"><a href="${esc(links.boardUrl)}" target="_blank">${esc(links.boardUrl)}</a></p></div></div>`;
+  if ($('#qrpick')) {
+    $('#qrpick').value = qr.pick; $('#qrsize').value = qr.size;
+    $('#qrpick').onchange = $('#qrsize').onchange = () => { qr.pick = $('#qrpick').value; qr.size = $('#qrsize').value; $('#posters').innerHTML = posters(); };
+  }
 }
 
 // ---------- reports ----------
@@ -799,6 +819,12 @@ document.addEventListener('click', async e => {
     else if (d.act === 'print') { clearReceipt(); print(); }
     else if (d.act === 'seen') { await api('POST', '/api/orders/seen', {}); if (tab !== 'orders') { tab = 'orders'; frame(); } await refresh(); }
     else if (d.act === 'pause') { await api('POST', '/api/pause', { paused: !orders.paused }); await refresh(); }
+    else if (d.addmore) {
+      // A customer wants one more thing after the final bill: the bill opens again and the counter adds to it, then prints it again.
+      b.disabled = true;
+      try { await api('POST', `/api/bills/${d.bill}/reopen`, {}); } catch (e3) { b.disabled = false; toast(`${e3.message} Start a New bill for the table instead.`); return; }
+      location.href = `/s/${encodeURIComponent(shop.slug)}?staff=1&bill=${encodeURIComponent(d.bill)}`;
+    }
     else if (d.bill) {
       const bl = orders.bills.find(x => x.pid === d.bill), name = bl.table ? `Table ${bl.table}` : bl.name;
       if (d.paid && !confirm(d.final ? `Print the final bill for ${name}, ${money(bl.total)}? The bill closes and the table is free for new customers.` : d.paid === 'own' ? `Close the bill for ${name}, ${money(bl.total)}, without printing?` : `${name}: ${money(bl.total)} paid by ${d.paid === 'upi' ? 'UPI' : 'cash'}? ${d.paid === 'upi' ? 'Check your UPI app first.' : ''}`)) return;

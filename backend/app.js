@@ -1137,7 +1137,10 @@ on('GET', '/api/reports', async ctx => {
 on('GET', '/api/qr', async ctx => {
   const s = await openOwner(ctx);
   if (!s.qr_at) await run('UPDATE shops SET qr_at=? WHERE id=?', Date.now(), s.id);
-  return svg(ctx, `${origin(ctx.req)}/s/${s.slug}`);
+  // A table's own QR opens the menu with its table number filled in (?t=5). Customers can still change it.
+  const t = ctx.url.searchParams.get('t');
+  if (t !== null && !(/^\d{1,3}$/.test(t) && Number(t) >= 1 && Number(t) <= s.table_count)) fail(400, 'No such table');
+  return svg(ctx, `${origin(ctx.req)}/s/${s.slug}${t ? `?t=${Number(t)}` : ''}`);
 });
 
 // ---------- routes: customer ----------
