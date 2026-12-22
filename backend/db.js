@@ -113,6 +113,10 @@ ALTER TABLE shops ADD COLUMN IF NOT EXISTS hide TEXT NOT NULL DEFAULT ''`;
 const ACTIVITY = `CREATE INDEX IF NOT EXISTS log_shop ON log(shop_id, id) WHERE shop_id IS NOT NULL`;
 // Menu categories made outside the kitchen, like drinks and desserts, which are left off kitchen tickets.
 const KITCHEN = `ALTER TABLE shops ADD COLUMN IF NOT EXISTS kitchen_skip TEXT NOT NULL DEFAULT '[]'`;
+// Bill numbers: each shop counts its own bills from 1. A table's bill and an order not on a bill each get the next number once.
+const BILLNO = `ALTER TABLE shops ADD COLUMN IF NOT EXISTS bill_seq INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE bills ADD COLUMN IF NOT EXISTS bill_no INTEGER;
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS bill_no INTEGER`;
 const TABLES = ['shops', 'items', 'orders', 'counters', 'sessions', 'limits', 'reports', 'log', 'photos'];
 
 async function connect() {
@@ -174,7 +178,8 @@ async function open() {
     to_regclass('bills') AS bills,
     EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='shops' AND column_name='logo') AS looks,
     to_regclass('staff') AS staff, to_regclass('log_shop') AS activity,
-    EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='shops' AND column_name='kitchen_skip') AS kitchen`);
+    EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='shops' AND column_name='kitchen_skip') AS kitchen,
+    EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='orders' AND column_name='bill_no') AS billno`);
   if (!rows[0].ok) {
     await conn.tx(async c => {
       await c.query('SELECT pg_advisory_xact_lock(7240115)');      // two servers starting at once must not both create tables
@@ -183,7 +188,7 @@ async function open() {
       for (const t of TABLES) await c.query(`ALTER TABLE ${t} ENABLE ROW LEVEL SECURITY`);
     });
   }
-  for (const [done, changes] of [[rows[0].payments, PAYMENTS], [rows[0].plans, PLANS], [rows[0].alerts, ALERTS], [rows[0].timers, TIMERS], [rows[0].bills, BILLS], [rows[0].looks, LOOKS], [rows[0].staff, STAFF], [rows[0].activity, ACTIVITY], [rows[0].kitchen, KITCHEN]]) {
+  for (const [done, changes] of [[rows[0].payments, PAYMENTS], [rows[0].plans, PLANS], [rows[0].alerts, ALERTS], [rows[0].timers, TIMERS], [rows[0].bills, BILLS], [rows[0].looks, LOOKS], [rows[0].staff, STAFF], [rows[0].activity, ACTIVITY], [rows[0].kitchen, KITCHEN], [rows[0].billno, BILLNO]]) {
     if (done) continue;
     await conn.tx(async c => {
       await c.query('SELECT pg_advisory_xact_lock(7240115)');

@@ -361,6 +361,68 @@ test('the owner chooses which categories go to the kitchen, and a rename keeps t
   assert.equal((await owner('PUT', '/api/shop/kitchen', { skip: [] })).status, 200);
 });
 
+test('each shop numbers its bills from 1: on payment or first print, never twice, and reprints keep the number', async () => {
+  const cafe = client();
+  assert.equal((await cafe('POST', '/api/register', { ...reg, name: 'Number Cafe', ownerName: 'Neha', phone: '9876543299' })).status, 200);
+  assert.equal((await cafe('PUT', '/api/shop', { name: 'Number Cafe', opens: '00:00', closes: '23:59', upiId: reg.upiId, payMode: 'later', tables: 10, gstMode: 'none', gstRate: 5 })).status, 200);
+  const cs = (await cafe('GET', '/api/me')).data.shop.slug;
+  const tea = (await cafe('POST', '/api/items', { category: 'Tea', name: 'Chai', variants: [{ label: '', price: 20 }] })).data.id;
+  const put = (k, over) => guest('POST', `/api/s/${cs}/orders`, { clientKey: k, device: k, name: 'Asha', items: [{ id: tea, variant: '', qty: 1 }], expectedTotal: 2000, pay: 'later', ...over });
+  const bill = async pid => (await guest('GET', `/api/b/${pid}`)).data.bill.billNo;
+  // A waiting order's bill has nothing to bill yet: printing gives no number.
+  const a = (await put('n1', { table: 1 })).data;
+  assert.deepEqual((await cafe('POST', `/api/print/bill/${a.bill}`, {})).data, { billNo: null });
+  assert.equal((await cafe('POST', `/api/orders/${a.pid}/status`, { from: 'new', to: 'open' })).status, 200);
+  // Paying gives the first number; printing after keeps it.
+  assert.equal((await cafe('POST', `/api/bills/${a.bill}/close`, { method: 'cash' })).status, 200);
+  assert.equal(await bill(a.bill), 1);
+  assert.deepEqual((await cafe('POST', `/api/print/bill/${a.bill}`, {})).data, { billNo: 1 });
+  // Printing an open bill numbers it; paying it later keeps that number.
+  const b = (await put('n2', { table: 2 })).data;
+  await cafe('POST', `/api/orders/${b.pid}/status`, { from: 'new', to: 'open' });
+  assert.deepEqual((await cafe('POST', `/api/print/bill/${b.bill}`, {})).data, { billNo: 2 });
+  await cafe('POST', `/api/bills/${b.bill}/close`, { method: 'upi' });
+  assert.equal(await bill(b.bill), 2);
+  // A counter order numbers on print; an order on a table's bill prints with the bill's number instead.
+  const c = (await cafe('POST', `/api/s/${cs}/orders`, { staff: true, clientKey: 'n3', name: 'Walk-in', items: [{ id: tea, variant: '', qty: 1 }], expectedTotal: 2000, payMethod: 'cash' })).data;
+  assert.deepEqual((await cafe('POST', `/api/print/order/${c.pid}`, {})).data, { billNo: 3 });
+  assert.deepEqual((await cafe('POST', `/api/print/order/${c.pid}`, {})).data, { billNo: 3 });
+  assert.equal((await guest('GET', `/api/o/${c.pid}`)).data.order.billNo, 3);
+  assert.deepEqual((await cafe('POST', `/api/print/order/${a.pid}`, {})).data, { billNo: null });
+  // Many prints at once still hand out one number each, with no gaps or repeats.
+  const many = [];
+  for (let i = 0; i < 4; i++) many.push((await cafe('POST', `/api/s/${cs}/orders`, { staff: true, clientKey: 'm' + i, name: 'Walk-in', items: [{ id: tea, variant: '', qty: 1 }], expectedTotal: 2000, payMethod: 'cash' })).data.pid);
+  const got = await Promise.all(many.flatMap(pid => [cafe('POST', `/api/print/order/${pid}`, {}), cafe('POST', `/api/print/order/${pid}`, {})]));
+  const nos = got.map(r => r.data.billNo);
+  for (let i = 0; i < nos.length; i += 2) assert.equal(nos[i], nos[i + 1]);
+  assert.deepEqual([...new Set(nos)].sort((x, y) => x - y), [4, 5, 6, 7]);
+  // Other shops count on their own, and nobody else can number this shop's bills.
+  assert.equal((await other('PUT', '/api/shop', { name: 'Other Cafe', opens: '00:00', closes: '23:59', upiId: reg.upiId, password: OWNER_PW })).status, 200);
+  const os = (await other('GET', '/api/me')).data.shop.slug, coffee = (await other('POST', '/api/items', { category: 'Coffee', name: 'Filter Coffee', variants: [{ label: '', price: 30 }] })).data.id;
+  const e = (await other('POST', `/api/s/${os}/orders`, { staff: true, clientKey: 'o1', name: 'Walk-in', items: [{ id: coffee, variant: '', qty: 1 }], expectedTotal: 3000, payMethod: 'cash' })).data;
+  assert.deepEqual((await other('POST', `/api/print/order/${e.pid}`, {})).data, { billNo: 1 });
+  assert.equal((await other('POST', `/api/print/bill/${b.bill}`, {})).status, 404);
+  assert.equal((await other('POST', `/api/print/order/${c.pid}`, {})).status, 404);
+  assert.equal((await guest('POST', `/api/print/bill/${b.bill}`, {})).status, 401);
+  assert.equal((await cafe('POST', `/api/print/table/${b.bill}`, {})).status, 404);
+});
+
+test('the owner changes their login number with their password; it must be free', async () => {
+  const neha = client();
+  assert.equal((await neha('POST', '/api/login', { phone: '9876543299', password: reg.password })).status, 200);
+  assert.equal((await neha('POST', '/api/shop/phone', { phone: '9123456780', password: 'wrong-pass' })).status, 403);
+  assert.equal((await neha('POST', '/api/shop/phone', { phone: '9876543210', password: reg.password })).status, 409);      // another shop
+  assert.equal((await neha('POST', '/api/shop/phone', { phone: '9000000001', password: reg.password })).status, 409);      // a staff login
+  assert.equal((await neha('POST', '/api/shop/phone', { phone: '12', password: reg.password })).status, 400);
+  const { c: ravi } = await login('9000000001', 'second-chance-3');
+  assert.equal((await ravi('POST', '/api/shop/phone', { phone: '9123456780', password: 'second-chance-3' })).status, 403);
+  assert.equal((await neha('POST', '/api/shop/phone', { phone: '9123456780', password: reg.password })).status, 200);
+  assert.equal((await neha('GET', '/api/me')).data.shop.phone, '9123456780');      // still logged in, and bills show it
+  assert.equal((await client()('POST', '/api/login', { phone: '9876543299', password: reg.password })).status, 401);
+  assert.equal((await client()('POST', '/api/login', { phone: '9123456780', password: reg.password })).status, 200);
+  assert.deepEqual(await logs('phone_changed'), ['9876543299 → 9123456780']);
+});
+
 test('the admin export has staff but never their passwords', async () => {
   const a = client();
   assert.equal((await a('POST', '/api/admin/login', { password: 'team-password' })).status, 200);

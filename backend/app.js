@@ -238,7 +238,7 @@ const itemOut = i => ({
 });
 const orderOut = o => ({
   pid: o.pid, token: o.token, name: o.name, phone: o.phone, lines: JSON.parse(o.lines), total: o.total, payMethod: o.pay_method,
-  status: o.status, pickupAt: o.pickup_at, utr: o.utr, claimed: !!o.claimed_at, paidAt: o.paid_at, readyAt: o.ready_at, table: o.table_no, billId: o.bill_id, tax: o.tax, gst: o.gst, seen: !!o.seen, verified: !!o.gateway_payment,
+  status: o.status, pickupAt: o.pickup_at, utr: o.utr, claimed: !!o.claimed_at, paidAt: o.paid_at, readyAt: o.ready_at, table: o.table_no, billId: o.bill_id, billNo: o.bill_no || null, tax: o.tax, gst: o.gst, seen: !!o.seen, verified: !!o.gateway_payment,
   createdAt: o.created_at, updatedAt: o.updated_at,
 });
 const menuOf = async shopId => (await all('SELECT * FROM items WHERE shop_id=? AND deleted=0 ORDER BY id', shopId)).map(itemOut);
@@ -635,6 +635,17 @@ on('POST', '/api/password', async ctx => {
   await log(s.who, s.id, 'password_changed', staff ? staff.name : '');
   return OK;
 });
+// The owner's login number. It is also the contact number on the shop's bills and menu. Needs the password.
+on('POST', '/api/shop/phone', async ctx => {
+  const s = await owner(ctx), phone = phoneOf(ctx.body.phone);
+  await confirmPass('pw:' + s.id, ctx.body.password, s.pass, 'Enter your password to change your login number');
+  if (phone === s.phone) return OK;
+  const taken = () => fail(409, 'This number is already a Billit login. Use another number.');
+  if (await get('SELECT id FROM shops WHERE phone=?', phone) || await get('SELECT id FROM staff WHERE phone=?', phone)) taken();
+  try { await run('UPDATE shops SET phone=? WHERE id=?', phone, s.id); } catch (e) { if (/unique|duplicate/i.test(e.message)) taken(); throw e; }
+  await log('owner', s.id, 'phone_changed', `${s.phone} → ${phone}`);
+  return OK;
+});
 on('GET', '/api/me', async ctx => {
   let s = await member(ctx);
   const me = { role: s.who, name: s.who === 'staff' ? s.staff_name : s.owner_name }, staffId = s.staff_id ?? null;
@@ -779,7 +790,7 @@ async function billView(bill, s) {
   const rates = [...new Set(counted.map(o => o.gst).filter(Boolean))];
   const payable = bill.status === 'open' && total > 0 && !!s.upi_id && !s.blocked;
   return {
-    bill: { pid: bill.pid, table: bill.table_no, name: bill.name, status: bill.status, claimed: !!bill.claimed_at, payMethod: bill.pay_method, paidAt: bill.paid_at, createdAt: bill.created_at },
+    bill: { pid: bill.pid, billNo: bill.bill_no || null, table: bill.table_no, name: bill.name, status: bill.status, claimed: !!bill.claimed_at, payMethod: bill.pay_method, paidAt: bill.paid_at, createdAt: bill.created_at },
     orders: rows.map(o => ({ pid: o.pid, token: o.token, name: o.name, status: o.status, lines: JSON.parse(o.lines), total: o.total, tax: o.tax, gst: o.gst, createdAt: o.created_at,
       readyIn: ['paid', 'open'].includes(o.status) && o.ready_at ? Math.max(0, o.ready_at - now) : null })),
     subtotal: total - extra, tax, total, gst: rates.length === 1 ? { mode: rates[0].split(':')[0], rate: Number(rates[0].split(':')[1]) } : rates.length ? { mode: 'mixed' } : null,
@@ -812,8 +823,30 @@ on('POST', '/api/bills/:pid/close', async ctx => {
     if (await get("SELECT id FROM orders WHERE bill_id=? AND status='new'", b.id)) fail(409, 'An order on this bill is waiting. Accept or cancel it first.');
     const paid = await all("UPDATE orders SET status='paid', paid_at=?, pay_method=?, seen=1, updated_at=? WHERE bill_id=? AND status='open' RETURNING id", now, method, now, b.id);
     await run('UPDATE bills SET status=?, pay_method=?, paid_at=?, updated_at=? WHERE id=?', paid.length ? 'paid' : 'cancelled', method, now, now, b.id);
+    if (paid.length && !b.bill_no) await nextBillNo('bills', b.id, s.id);
   });
   return OK;
+});
+
+// Bill numbers. The shop's row is locked while its count goes up, so two bills never get the same number. Call inside a
+// transaction that holds the bill's or order's row. The first is 1.
+async function nextBillNo(table, id, shopId) {
+  const { bill_seq: n } = await get('UPDATE shops SET bill_seq=bill_seq+1 WHERE id=? RETURNING bill_seq', shopId);
+  await run(`UPDATE ${table} SET bill_no=? WHERE id=?`, n, id);
+  return n;
+}
+// Printing a bill gives it its number, if it doesn't have one yet: a table's bill with something on it, or an order that is
+// a sale and not on a table's bill (those print as the bill's number). Reprints keep the number.
+on('POST', '/api/print/:kind/:pid', async ctx => {
+  const s = await member(ctx), table = { bill: 'bills', order: 'orders' }[ctx.params.kind] || fail(404, 'Not found');
+  return tx(async () => {
+    const row = await get(`SELECT * FROM ${table} WHERE pid=? AND shop_id=? FOR UPDATE`, ctx.params.pid, s.id) || fail(404, 'Not found');
+    if (row.bill_no) return { billNo: row.bill_no };
+    const sale = table === 'bills'
+      ? ['open', 'paid'].includes(row.status) && !!await get(`SELECT id FROM orders WHERE bill_id=? AND status IN ('open',${SALE.slice(1)}`, row.id)
+      : !row.bill_id && SALE.includes(`'${row.status}'`);
+    return { billNo: sale ? await nextBillNo(table, row.id, s.id) : null };
+  });
 });
 on('POST', '/api/bills/:pid/cancel', async ctx => {
   const { s, bill } = await myBill(ctx), now = Date.now();

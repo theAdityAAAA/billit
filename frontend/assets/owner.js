@@ -610,7 +610,9 @@ async function loadActivity() {
 }
 
 // ---------- bill printer ----------
+// Printing first gives the bill its number (the next one for this shop), so even the first print shows it.
 async function printBillOf(pid) {
+  await api('POST', `/api/print/bill/${pid}`, {});
   const waiting = printBill(await api('GET', `/api/b/${pid}`));
   if (waiting) toast(`${waiting} order${waiting > 1 ? 's' : ''} waiting to be accepted ${waiting > 1 ? 'are' : 'is'} not on the printed bill.`);
 }
@@ -703,6 +705,9 @@ function drawShop() {
     ${hid('staff') ? '' : staffCard()}
     ${hid('razorpay') ? '' : gatewayCard(s)}
     ${activityCard()}
+    <form id="phoneform" class="card stack"><h2>Login number</h2><p>You log in with <b>${esc(s.phone)}</b>. It is also the contact number on your bills and menu.</p>
+      <label>New mobile number<input name="phone" type="tel" inputmode="numeric" required maxlength="15" autocomplete="off"></label>
+      <label>Your password<input type="password" name="password" required autocomplete="current-password"></label><p class="error" role="alert" hidden></p><button class="primary">Change number</button></form>
     <form id="pw" class="card stack"><h2>Change password</h2><label>Current password<input type="password" name="current" required autocomplete="current-password"></label>
       <label>New password<input type="password" name="next" required minlength="8" autocomplete="new-password"></label><p class="error" role="alert" hidden></p><button class="primary">Change password</button></form>
     <button data-act="logout">Log out</button></div>`;
@@ -748,6 +753,10 @@ function drawShop() {
     try { const h = await api('GET', '/api/gateway'); if ($('#hookurl')) { $('#hookurl').textContent = h.url; $('#hooksecret').textContent = h.secret; } } catch (e2) { toast(e2.message); }
   };
   submit($('#pw'), async p => { await api('POST', '/api/password', Object.fromEntries(new FormData(p))); p.reset(); toast('Password changed'); });
+  submit($('#phoneform'), async p => {
+    await api('POST', '/api/shop/phone', Object.fromEntries(new FormData(p)));
+    await reload(); drawShop(); toast('Login number changed. Log in with the new number from now on.');
+  });
 }
 
 // ---------- clicks ----------
@@ -819,7 +828,7 @@ document.addEventListener('click', async e => {
     else if (d.printbill) { b.disabled = true; try { await printBillOf(d.printbill); } finally { b.disabled = false; } }
     else if (d.printorder) {
       const o = orders && [...orders.active, ...orders.done, ...orders.unpaid].find(x => x.pid === d.printorder);
-      if (o) printOrder(o, shop);
+      if (o) { b.disabled = true; try { const { billNo } = await api('POST', `/api/print/order/${o.pid}`, {}); printOrder({ ...o, billNo }, shop); } finally { b.disabled = false; } }
     }
     else if (d.act === 'testprint') printTest(shop);
     else if (d.kot) {

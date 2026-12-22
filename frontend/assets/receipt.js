@@ -48,16 +48,29 @@ function taxRows({ items, tax, total, mode, rate }, qty) {
   return out;
 }
 
-function receipt({ shop, table, name, tokens, at, orders, state, copy }) {
+// The address in short lines, broken after commas, like a printed bill head.
+function addressLines(text) {
+  const out = [];
+  for (const part of String(text || '').split('\n')) {
+    let line = '';
+    for (const bit of part.split(/(?<=,)\s*/).map(x => x.trim()).filter(Boolean)) {
+      if (line && (line + ' ' + bit).length > 34) { out.push(line.replace(/,$/, '')); line = bit; } else line = line ? `${line} ${bit}` : bit;
+    }
+    if (line) out.push(line.replace(/,$/, ''));
+  }
+  return out;
+}
+
+function receipt({ shop, table, name, tokens, billNo, at, orders, state, copy }) {
   const s = sums(orders), lines = merge(orders), qty = lines.reduce((n, l) => n + l.qty, 0);
-  const address = String(shop.address || '').split('\n').map(x => x.trim()).filter(Boolean);
+  const address = addressLines(shop.address);
   return `<div class="rc">
     <h1>${esc(shop.name).toUpperCase()}</h1>
     ${address.map(a => `<p>${esc(a)}</p>`).join('')}${shop.phone ? `<p>Contact No: ${esc(shop.phone)}</p>` : ''}
     ${shop.gstin ? `<p>GSTIN: ${esc(shop.gstin)}</p>` : ''}${copy ? '<p><b>COPY</b></p>' : ''}
     <hr>${name ? `<p class="l">Name: ${esc(name)}</p><hr>` : ''}
     <table class="rc-meta"><tr><td>Date: ${dmy(at)}</td><td class="r"><b>${table ? `Dine In: ${table}` : 'Parcel'}</b></td></tr>
-    <tr><td colspan="2"><b>Token No.: ${tokens.map(esc).join(', ')}</b></td></tr></table>
+    <tr><td><b>Token No.: ${tokens.map(esc).join(', ')}</b></td><td class="r">${billNo ? `Bill No.: ${esc(billNo)}` : ''}</td></tr></table>
     <hr><table class="rc-items"><thead><tr><th>Item</th><th class="r">Qty.</th><th class="r">Price</th><th class="r">Amount</th></tr></thead><tbody>
     ${lines.map(l => `<tr><td>${esc(l.name)}${l.variant ? ` (${esc(l.variant)})` : ''}</td><td class="r">${l.qty}</td><td class="r">${rs(l.price)}</td><td class="r">${rs(l.price * l.qty)}</td></tr>`).join('')}
     </tbody></table><hr><table class="rc-sum">${taxRows(s, qty)}</table><hr>
@@ -95,13 +108,13 @@ export function printBill(view) {
   const { bill: b, shop } = view, orders = view.orders.filter(o => SALE.includes(o.status));
   const waiting = view.orders.filter(o => o.status === 'new').length;
   if (!orders.length) throw new Error(waiting ? 'The orders on this bill are still waiting to be accepted.' : 'Nothing on this bill to print yet.');
-  send(receipt({ shop, table: b.table, name: b.name, tokens: orders.map(o => o.token), at: b.status === 'paid' ? b.paidAt : Date.now(), orders,
+  send(receipt({ shop, table: b.table, name: b.name, tokens: orders.map(o => o.token), billNo: b.billNo, at: b.status === 'paid' ? b.paidAt : Date.now(), orders,
     state: b.status === 'paid' ? PAID[b.payMethod] || 'PAID' : 'NOT PAID YET', copy: false }));
   return waiting;
 }
 // One order that is not on a table's bill: a counter order, or one the customer paid for when ordering.
 export function printOrder(o, shop) {
-  send(receipt({ shop, table: o.table, name: o.name, tokens: [o.token], at: o.paidAt || o.createdAt, orders: [o],
+  send(receipt({ shop, table: o.table, name: o.name, tokens: [o.token], billNo: o.billNo, at: o.paidAt || o.createdAt, orders: [o],
     state: o.status === 'refunded' ? 'REFUNDED' : PAID[o.payMethod] || 'PAID', copy: false }));
 }
 // Kitchen tickets: what to cook, big and clear, with no prices. Only the lines that go to the kitchen. Several new orders
