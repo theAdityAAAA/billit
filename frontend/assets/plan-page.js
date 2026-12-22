@@ -50,5 +50,6 @@ const load = async () => { plan = await api('GET', '/api/plan'); };
 try { await load(); draw(); if (plan.ready) loadRazorpay().catch(() => {}); }
 catch (e) {
   if (e.status === 401) location.replace('/');
+  else if (e.status === 403) $('#app').innerHTML = '<div class="wrap"><div class="card stack"><p>Only the shop owner can pay for Billit. Ask them to pay.</p><a class="btn" href="/">Back to orders</a></div></div>';
   else $('#app').innerHTML = `<div class="wrap"><p class="card">${esc(e.message)}</p></div>`;
 }

@@ -41,9 +41,15 @@ const upiOf = v => {
 const timeOf = (v, label) => (typeof v === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(v) ? v : fail(400, `${label} time is not valid`));
 const COMMON = new Set(('password password1 password123 pass1234 passw0rd 12345678 123456789 1234567890 0123456789 87654321 98765432 9876543210 qwertyuiop qwerty123 qwerty12 '
   + 'asdfghjkl 1q2w3e4r abcd1234 abc12345 abcdefgh aa123456 admin123 admin1234 welcome1 welcome123 test1234 iloveyou sunshine princess football india123 krishna123 billit123').split(' '));
-const passOf = (v, phone) => {
+// The shop's name is on its menu and its QR stand, so "eira1234" is among the first things anyone would try.
+const fromName = (v, names) => {
+  const letters = v.toLowerCase().replace(/[^a-z]/g, '');
+  return letters.length >= 3 && names.some(n => String(n ?? '').toLowerCase().replace(/[^a-z]/g, '').includes(letters));
+};
+const passOf = (v, phone, names = []) => {
   if (typeof v !== 'string' || v.length < 8 || v.length > 100) fail(400, 'Password must be 8 to 100 characters');
   if (COMMON.has(v.toLowerCase()) || /^(.)\1+$/.test(v) || v.replace(/\D/g, '').includes(phone)) fail(400, 'That password is too easy to guess. Do not use your mobile number or a common password.');
+  if (fromName(v, names)) fail(400, 'That password is too easy to guess. Do not use your shop\'s name or your own name.');
   return v;
 };
 const idOf = v => { const n = Number(v); return Number.isInteger(n) && n > 0 && n < 2 ** 31 ? n : 0; };
@@ -55,14 +61,18 @@ const jpeg = (data, max) => {
 const rand = n => crypto.randomBytes(n).toString('base64url');
 const sha = s => crypto.createHash('sha256').update(s).digest('hex');
 const scrypt = promisify(crypto.scrypt);
+// Four times the work of Node's default (about 0.2 s and 64 MB per check), so a stolen copy of the database is slow to guess.
+// Passwords saved the old way ("salt:hash") still work, and are saved the new way ("s2$salt$hash") at the owner's next login.
+const STRONG = { N: 65536, r: 8, p: 1, maxmem: 96 * 1024 * 1024 };
 async function hashPass(p) {
   const salt = rand(12);
-  return `${salt}:${(await scrypt(p, salt, 32)).toString('hex')}`;
+  return `s2$${salt}$${(await scrypt(p, salt, 32, STRONG)).toString('hex')}`;
 }
-const NOBODY = `x:${'0'.repeat(64)}`;      // checked when a number has no shop, so both cases take equally long
+const isOldHash = stored => !stored.startsWith('s2$');
+const NOBODY = `s2$x$${'0'.repeat(64)}`;      // checked when a number has no shop, so both cases take equally long
 async function checkPass(p, stored) {
-  const [salt, hex] = stored.split(':');
-  return crypto.timingSafeEqual(await scrypt(String(p ?? '').slice(0, 200), salt, 32), Buffer.from(hex, 'hex'));
+  const [salt, hex] = isOldHash(stored) ? stored.split(':') : stored.slice(3).split('$');
+  return crypto.timingSafeEqual(await scrypt(String(p ?? '').slice(0, 200), salt, 32, isOldHash(stored) ? {} : STRONG), Buffer.from(hex, 'hex'));
 }
 
 // India time, whatever timezone the server runs in.
@@ -107,24 +117,48 @@ async function limit(key, max, windowMs, msg = 'Too many attempts. Please wait a
   }
   if (n > max) fail(429, msg);
 }
+// Asking for a password again before a big change. Only wrong passwords are counted: a stolen login still can't guess
+// the password, but an owner adding all their staff at once is never stopped.
+async function confirmPass(key, plain, stored, msg) {
+  const seen = await get('SELECT n FROM limits WHERE key=? AND reset_at>?', sha(key), Date.now());
+  if (seen && seen.n >= 10) fail(429, 'Too many wrong passwords. Please wait a few minutes.');
+  if (!await checkPass(plain, stored)) { await limit(key, 10, 15 * MIN, 'Too many wrong passwords. Please wait a few minutes.'); fail(403, msg); }
+}
 const count = async (shopId, key) =>
   (await get('INSERT INTO counters VALUES (?,?,1) ON CONFLICT (shop_id, key) DO UPDATE SET n = counters.n + 1 RETURNING n', shopId, key)).n;
 
 // ---------- sessions ----------
 const cookie = (req, name) => req.headers.cookie?.split(/;\s*/).find(c => c.startsWith(name + '='))?.slice(name.length + 1);
 function setCookie(ctx, kind, value, ttl) {
-  ctx.res.setHeader('Set-Cookie', `billit_${kind}=${value}; Path=/; HttpOnly; SameSite=${kind === 'admin' ? 'Strict' : 'Lax'}; Max-Age=${Math.floor(ttl / 1000)}${isHttps(ctx.req) ? '; Secure' : ''}`);
+  const c = `billit_${kind}=${value}; Path=/; HttpOnly; SameSite=${kind === 'admin' ? 'Strict' : 'Lax'}; Max-Age=${Math.floor(ttl / 1000)}${isHttps(ctx.req) ? '; Secure' : ''}`;
+  const before = ctx.res.getHeader('Set-Cookie');
+  ctx.res.setHeader('Set-Cookie', before ? [].concat(before, c) : c);
 }
 const OWNER_LOGIN = 60 * DAY;
-async function startSession(ctx, kind, shopId) {
+// Staff use the same cookie as the owner. Their login row says which staff member it is.
+async function startSession(ctx, kind, shopId, staffId = null) {
   const t = rand(32), ttl = kind === 'admin' ? 12 * HOUR : OWNER_LOGIN;
-  await run('INSERT INTO sessions VALUES (?,?,?,?)', sha(t), kind, shopId, Date.now() + ttl);
-  setCookie(ctx, kind, t, ttl);
+  await run('INSERT INTO sessions (hash,kind,shop_id,expires,staff_id) VALUES (?,?,?,?,?)', sha(t), kind, shopId, Date.now() + ttl, staffId);
+  setCookie(ctx, kind === 'admin' ? 'admin' : 'owner', t, ttl);
 }
 // A shop in use stays logged in. Otherwise its alerts would stop after 60 days without anyone noticing.
 async function keepLogin(ctx) {
   const t = cookie(ctx.req, 'billit_owner'), now = Date.now();
-  if (await get("UPDATE sessions SET expires=? WHERE hash=? AND kind='owner' AND expires>? AND expires<? RETURNING hash", now + OWNER_LOGIN, sha(t), now, now + OWNER_LOGIN - DAY)) setCookie(ctx, 'owner', t, OWNER_LOGIN);
+  if (await get("UPDATE sessions SET expires=? WHERE hash=? AND kind IN ('owner','staff') AND expires>? AND expires<? RETURNING hash", now + OWNER_LOGIN, sha(t), now, now + OWNER_LOGIN - DAY)) setCookie(ctx, 'owner', t, OWNER_LOGIN);
+}
+// A phone that has logged in to a shop is remembered for a year, even after logging out. A stranger guessing that shop's password
+// from other phones then can't lock the owner out of their own phone. Kept with the logins; a new password forgets every phone.
+const KNOWN = 365 * DAY;
+// Which shop, and which staff member of it (none for the owner), this phone has logged in as before.
+async function knownPhone(ctx) {
+  const t = cookie(ctx.req, 'billit_device');
+  return t ? (await get("SELECT shop_id, staff_id FROM sessions WHERE hash=? AND kind='device' AND expires>?", sha(t), Date.now())) || null : null;
+}
+const isKnown = (seen, shopId, staffId) => !!seen && seen.shop_id === shopId && (seen.staff_id ?? null) === (staffId ?? null);
+async function rememberPhone(ctx, shopId, staffId = null) {
+  const t = rand(32);
+  await run('INSERT INTO sessions (hash,kind,shop_id,expires,staff_id) VALUES (?,?,?,?,?)', sha(t), 'device', shopId, Date.now() + KNOWN, staffId);
+  setCookie(ctx, 'device', t, KNOWN);
 }
 async function endSession(ctx, kind) {
   const t = cookie(ctx.req, 'billit_' + kind);
@@ -132,11 +166,20 @@ async function endSession(ctx, kind) {
   setCookie(ctx, kind, '', 0);
   return { ok: true };
 }
-async function owner(ctx) {
+// Who is using the shop's screens: its owner, or a staff member the owner added. A removed staff member's login stops at once.
+async function member(ctx) {
   const t = cookie(ctx.req, 'billit_owner');
-  const shop = t && await get(`SELECT shops.* FROM sessions JOIN shops ON shops.id=sessions.shop_id WHERE hash=? AND kind='owner' AND expires>?`, sha(t), Date.now());
-  return shop || fail(401, 'Please log in');
+  const s = t && await get(`SELECT shops.*, sessions.kind AS who, staff.id AS staff_id, staff.name AS staff_name FROM sessions JOIN shops ON shops.id=sessions.shop_id
+    LEFT JOIN staff ON staff.id=sessions.staff_id AND staff.shop_id=sessions.shop_id
+    WHERE sessions.hash=? AND sessions.expires>? AND (sessions.kind='owner' OR (sessions.kind='staff' AND staff.id IS NOT NULL))`, sha(t), Date.now());
+  return s || fail(401, 'Please log in');
 }
+const ONLY_OWNER = 'Only the shop owner can do this.';
+async function owner(ctx) {
+  const s = await member(ctx);
+  return s.who === 'owner' ? s : fail(403, ONLY_OWNER);
+}
+const by = s => (s.who === 'staff' ? ` · by ${s.staff_name}` : '');      // for the activity log
 async function admin(ctx) {
   const t = cookie(ctx.req, 'billit_admin');
   const s = t && await get(`SELECT hash FROM sessions WHERE hash=? AND kind='admin' AND expires>?`, sha(t), Date.now());
@@ -175,8 +218,11 @@ const ownerShop = s => ({
   name: s.name, ownerName: s.owner_name, phone: s.phone, slug: s.slug, address: s.address, upiId: s.upi_id, upiName: s.upi_name,
   gstin: s.gstin, fssai: s.fssai, opens: s.opens, closes: s.closes, paused: !!s.paused, blocked: !!s.blocked, kind: s.shop_type, prepMin: s.prep_min,
   payMode: s.pay_mode, tables: s.table_count, gstMode: s.gst_mode, gstRate: s.gst_rate, look: s.look, logo: logoOf(s),
-  gateway: s.gateway_key ? { key: s.gateway_key, test: isTest(s), error: !!s.gateway_error } : null,
+  gateway: s.gateway_key ? { key: s.gateway_key, test: isTest(s), error: !!s.gateway_error } : null, hide: hideOf(s),
 });
+// Parts of the shop's screens the owner can hide. Hiding changes only what is shown; nothing stops working.
+const HIDEABLE = ['razorpay', 'look', 'gst', 'staff', 'reports', 'advance', 'kitchen', 'unpaid'];
+const hideOf = s => (s.hide ? s.hide.split(',').filter(k => HIDEABLE.includes(k)) : []);
 const isOpen = s => { const t = istTime(Date.now()); return t >= s.opens && t < s.closes; };
 const publicShop = (s, locked) => ({
   name: s.name, slug: s.slug, address: s.address, phone: s.phone, opens: s.opens, closes: s.closes,
@@ -213,11 +259,12 @@ const billitKeys = () => (process.env.BILLIT_RAZORPAY_KEY_ID && process.env.BILL
   ? { id: process.env.BILLIT_RAZORPAY_KEY_ID.trim(), secret: process.env.BILLIT_RAZORPAY_KEY_SECRET.trim() } : null);
 const isLocked = s => !!billitKeys() && plan.timeIsUp(s);
 const ENDED = 'Your Billit plan has ended. Pay to open your shop again.';
-async function openOwner(ctx) {
-  const s = await owner(ctx);
+async function openOwner(ctx, who = owner) {
+  const s = await who(ctx);
   if (isLocked(s)) fail(402, ENDED, { locked: true });
   return s;
 }
+const openMember = ctx => openOwner(ctx, member);
 const planOf = s => ({ until: plan.paidUntil(s), free: !s.paid_until, left: plan.daysLeft(s), soon: !!billitKeys() && plan.daysLeft(s) <= plan.WARN_DAYS, locked: isLocked(s), price: plan.PRICE });
 // A new period starts when the old one ends, or today if it has already ended.
 async function extend(id, months) {
@@ -321,8 +368,8 @@ function itemInput(b) {
     ['egg', 'eggless'].includes(b.diet) ? b.diet : '', JSON.stringify(variants), lead, b.allowNote ? 1 : 0,
   ];
 }
-const myItem = async ctx => {
-  const s = await openOwner(ctx);
+const myItem = async (ctx, who = openOwner) => {
+  const s = await who(ctx);
   return (await get('SELECT * FROM items WHERE id=? AND shop_id=? AND deleted=0', idOf(ctx.params.id), s.id)) || fail(404, 'Item not found');
 };
 const addItem = async (shopId, b) => (await get(`INSERT INTO items (category,name,description,diet,variants,lead_hours,allow_note,shop_id,created_at)
@@ -342,7 +389,7 @@ function readyTime(shop, hours, now) {
 
 async function placeOrder(ctx, shop) {
   const b = ctx.body, now = Date.now(), staff = !!b.staff;
-  if (staff && (await owner(ctx)).id !== shop.id) fail(403, 'Not your shop');
+  if (staff && (await member(ctx)).id !== shop.id) fail(403, 'Not your shop');
 
   // Same key means a double tap, or a retry after a bad connection: return the first order.
   const clientKey = str(b.clientKey, 60, 'Order key');
@@ -526,11 +573,12 @@ on('POST', '/api/register', async ctx => {
   await limit('reg:' + clientIp(ctx.req), 5, HOUR);
   const name = str(b.name, 60, 'Shop name'), ownerName = str(b.ownerName, 60, 'Your name'), kind = b.kind === undefined ? 'other' : kindOf(b.kind);
   const phone = phoneOf(b.phone), upi = upiOf(b.upiId), address = str(b.address, 200, 'Address', false);
-  passOf(b.password, phone);
+  passOf(b.password, phone, [name, ownerName]);
   await limit('reg:all', 200, DAY, 'Too many new shops today. Please try again tomorrow.');
   const pass = await hashPass(b.password);
   const taken = 'This number already has a shop. Please log in.';
   if (await get('SELECT id FROM shops WHERE phone=?', phone)) fail(409, taken);
+  if (await get('SELECT id FROM staff WHERE phone=?', phone)) fail(409, 'This number is a staff login at a Billit shop. Use another number for your shop.');
   const base = name.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'shop';
   let id;
   try {
@@ -539,45 +587,70 @@ on('POST', '/api/register', async ctx => {
   } catch (e) { throw isDuplicate(e) ? new Fail(409, taken) : e; }
   await log('owner', id, 'registered', name);
   await startSession(ctx, 'owner', id);
+  await rememberPhone(ctx, id);
   return OK;
 });
 on('POST', '/api/login', async ctx => {
-  const phone = phoneOf(ctx.body.phone);
-  // A shop's number is public, so a stranger's wrong guesses must not easily lock the real owner out.
-  await limit(`login:${phone}:${clientIp(ctx.req)}`, 10, 15 * MIN);
-  await limit('loginip:' + clientIp(ctx.req), 50, 15 * MIN);
-  await limit('login:' + phone, 100, 15 * MIN);
-  const shop = await get('SELECT * FROM shops WHERE phone=?', phone);
-  if (!await checkPass(ctx.body.password, shop?.pass || NOBODY) || !shop) fail(401, 'Wrong mobile number or password');
-  await startSession(ctx, 'owner', shop.id);
+  const phone = phoneOf(ctx.body.phone), ip = clientIp(ctx.req);
+  // A number belongs to a shop's owner, or to one of its staff.
+  const shop = await get('SELECT id, pass FROM shops WHERE phone=?', phone), staff = shop ? null : await get('SELECT id, shop_id, name, pass FROM staff WHERE phone=?', phone);
+  const who = shop ? { shopId: shop.id, staffId: null, pass: shop.pass } : staff ? { shopId: staff.shop_id, staffId: staff.id, pass: staff.pass } : null;
+  const known = !!who && isKnown(await knownPhone(ctx), who.shopId, who.staffId);
+  await limit('loginip:' + ip, 50, 15 * MIN);
+  if (known) await limit(`login:${phone}:${cookie(ctx.req, 'billit_device')}`, 10, 15 * MIN);
+  else {
+    // A shop's number is public. Guesses from phones that never logged in to it share a small allowance, however many networks they use.
+    await limit(`login:${phone}:${ip}`, 10, 15 * MIN);
+    await limit('loginnew:' + phone, 10, HOUR, 'Too many wrong tries for this number. Log in on a phone you have used before, or wait an hour.');
+  }
+  if (!await checkPass(ctx.body.password, who?.pass || NOBODY) || !who) fail(401, 'Wrong mobile number or password');
+  if (shop && isOldHash(shop.pass)) await run('UPDATE shops SET pass=? WHERE id=? AND pass=?', await hashPass(String(ctx.body.password)), shop.id, shop.pass);
+  await startSession(ctx, staff ? 'staff' : 'owner', who.shopId, who.staffId);
+  if (!known) await rememberPhone(ctx, who.shopId, who.staffId);
+  await log(staff ? 'staff' : 'owner', who.shopId, 'logged_in', `${staff ? staff.name + ' ' : ''}${known ? 'on a phone used before' : 'on a new phone'}`);
   return OK;
 });
 on('POST', '/api/logout', ctx => endSession(ctx, 'owner'));
+// Owners and staff change their own password. Their other phones are logged out and forgotten; nobody else's are.
 on('POST', '/api/password', async ctx => {
-  const s = await owner(ctx);
-  await limit('pw:' + s.id, 10, 15 * MIN);
-  if (!await checkPass(ctx.body.current, s.pass)) fail(403, 'Current password is wrong');
-  await run('UPDATE shops SET pass=? WHERE id=?', await hashPass(passOf(ctx.body.next, s.phone)), s.id);
-  await run('DELETE FROM sessions WHERE shop_id=?', s.id);
-  await startSession(ctx, 'owner', s.id);
+  const s = await member(ctx), staff = s.who === 'staff' ? await get('SELECT * FROM staff WHERE id=?', s.staff_id) : null;
+  await confirmPass('pw:' + (staff ? 'staff' + staff.id : s.id), ctx.body.current, staff ? staff.pass : s.pass, 'Current password is wrong');
+  if (staff) {
+    await run('UPDATE staff SET pass=? WHERE id=?', await hashPass(passOf(ctx.body.next, staff.phone, [s.name, staff.name])), staff.id);
+    await run('DELETE FROM sessions WHERE staff_id=?', staff.id);
+  } else {
+    await run('UPDATE shops SET pass=? WHERE id=?', await hashPass(passOf(ctx.body.next, s.phone, [s.name, s.owner_name])), s.id);
+    await run('DELETE FROM sessions WHERE shop_id=? AND staff_id IS NULL', s.id);
+  }
+  await startSession(ctx, s.who, s.id, staff?.id ?? null);
+  await rememberPhone(ctx, s.id, staff?.id ?? null);
+  await log(s.who, s.id, 'password_changed', staff ? staff.name : '');
   return OK;
 });
 on('GET', '/api/me', async ctx => {
-  let s = await owner(ctx);
+  let s = await member(ctx);
+  const me = { role: s.who, name: s.who === 'staff' ? s.staff_name : s.owner_name }, staffId = s.staff_id ?? null;
   await keepLogin(ctx);
+  if (!isKnown(await knownPhone(ctx), s.id, staffId)) await rememberPhone(ctx, s.id, staffId);      // phones logged in before phones were remembered
   const base = origin(ctx.req);
   if (await checkPlan(s.id, 5000)) s = await shopById(s.id);      // someone may have paid and closed the page
-  return { shop: ownerShop(s), plan: planOf(s), menu: await menuOf(s.id), alertKey: await push.publicKey(), shopUrl: `${base}/s/${s.slug}`, boardUrl: `${base}/board/${s.slug}` };
+  return { me, shop: ownerShop(s), plan: planOf(s), menu: await menuOf(s.id), alertKey: await push.publicKey(), shopUrl: `${base}/s/${s.slug}`, boardUrl: `${base}/board/${s.slug}` };
 });
-on('POST', '/api/pause', async ctx => { await run('UPDATE shops SET paused=? WHERE id=?', ctx.body.paused ? 1 : 0, (await owner(ctx)).id); return OK; });
+on('POST', '/api/pause', async ctx => { await run('UPDATE shops SET paused=? WHERE id=?', ctx.body.paused ? 1 : 0, (await member(ctx)).id); return OK; });
+on('PUT', '/api/shop/hide', async ctx => {
+  const s = await owner(ctx), list = ctx.body.hide;
+  if (!Array.isArray(list) || list.length > HIDEABLE.length || !list.every(k => HIDEABLE.includes(k))) fail(400, 'Choose what to hide');
+  const hide = [...new Set(list)].join(',');
+  await run('UPDATE shops SET hide=? WHERE id=?', hide, s.id);
+  return { hide: hideOf({ hide }) };
+});
 on('PUT', '/api/shop', async ctx => {
   const s = await owner(ctx), b = ctx.body;
   const opens = timeOf(b.opens, 'Opening'), closes = timeOf(b.closes, 'Closing');
   if (opens >= closes) fail(400, 'Closing time must be after opening time');
   const upi = upiOf(b.upiId);
   if (upi !== s.upi_id) {
-    await limit('pw:' + s.id, 10, 15 * MIN);
-    if (!await checkPass(b.password, s.pass)) fail(403, 'Enter your password to change the UPI ID');
+    await confirmPass('pw:' + s.id, b.password, s.pass, 'Enter your password to change the UPI ID');
   }
   await run('UPDATE shops SET name=?,address=?,gstin=?,fssai=?,opens=?,closes=?,upi_id=?,upi_name=?,shop_type=?,prep_min=? WHERE id=?',
     str(b.name, 60, 'Shop name'), str(b.address, 200, 'Address', false), str(b.gstin, 20, 'GSTIN', false), str(b.fssai, 20, 'FSSAI number', false),
@@ -629,7 +702,7 @@ const MAX_PHONES = 10;
 const sessionOf = ctx => sha(cookie(ctx.req, 'billit_owner'));
 // What a phone shows when it is woken. Also used for a test, when there is nothing new.
 on('GET', '/api/alerts', async ctx => {
-  const s = await owner(ctx);
+  const s = await member(ctx);
   await keepLogin(ctx);
   const rows = await all("SELECT * FROM orders WHERE shop_id=? AND seen=0 AND claimed_at IS NOT NULL AND status IN ('new','paid','open') ORDER BY claimed_at DESC, id DESC LIMIT 100", s.id);
   if (!rows.length) return { title: 'Billit alerts are on', body: 'New orders will show here like this. None are waiting now.', test: true };
@@ -640,7 +713,7 @@ on('GET', '/api/alerts', async ctx => {
   return { title: `${where}New order #${o.token} · ₹${(o.total / 100).toLocaleString('en-IN')}`, body: `${food}\n${o.pay_method === 'later' ? (o.status === 'new' ? 'Pay later. Tap to accept it.' : 'Added to the bill.') : o.gateway_payment ? 'Payment confirmed.' : 'Customer says paid. Check your UPI app.'}` };
 });
 on('POST', '/api/alerts', async ctx => {
-  const s = await owner(ctx), { endpoint } = ctx.body;
+  const s = await member(ctx), { endpoint } = ctx.body;
   if (!push.allowed(endpoint)) {
     if (URL.canParse(endpoint)) console.error('Alerts: unknown message service', new URL(endpoint).hostname);
     fail(400, 'Alerts do not work in this browser yet. Please use Chrome.');
@@ -650,9 +723,9 @@ on('POST', '/api/alerts', async ctx => {
   await run('DELETE FROM push_subs WHERE shop_id=? AND id NOT IN (SELECT id FROM push_subs WHERE shop_id=? ORDER BY id DESC LIMIT ?)', s.id, s.id, MAX_PHONES);
   return OK;
 });
-on('DELETE', '/api/alerts', async ctx => { await run('DELETE FROM push_subs WHERE shop_id=? AND endpoint=?', (await owner(ctx)).id, String(ctx.body.endpoint ?? '')); return OK; });
+on('DELETE', '/api/alerts', async ctx => { await run('DELETE FROM push_subs WHERE shop_id=? AND endpoint=?', (await member(ctx)).id, String(ctx.body.endpoint ?? '')); return OK; });
 on('POST', '/api/alerts/test', async ctx => {
-  const s = await owner(ctx);
+  const s = await member(ctx);
   await limit('alert:' + s.id, 20, HOUR);
   if (!await push.alertShop(s.id, sessionOf(ctx))) fail(502, 'The test alert could not be sent. Turn alerts off and on again.');
   return OK;
@@ -678,7 +751,7 @@ async function billsOf(shopId, since) {
 const billOut = b => ({ pid: b.pid, id: b.id, table: b.table_no, name: b.name, status: b.status, total: Number(b.total ?? 0), orders: b.orders, waiting: b.waiting,
   claimed: !!b.claimed_at, utr: b.utr, payMethod: b.pay_method, paidAt: b.paid_at, createdAt: b.created_at, updatedAt: b.updated_at });
 const myBill = async ctx => {
-  const s = await owner(ctx), bill = await get('SELECT * FROM bills WHERE pid=? AND shop_id=?', ctx.params.pid, s.id);
+  const s = await member(ctx), bill = await get('SELECT * FROM bills WHERE pid=? AND shop_id=?', ctx.params.pid, s.id);
   return { s, bill: bill || fail(404, 'Bill not found') };
 };
 // Everything the customer's phone shows: each order on the bill, then the total with GST.
@@ -734,7 +807,7 @@ on('POST', '/api/bills/:pid/cancel', async ctx => {
     await run("UPDATE orders SET status='cancelled', seen=1, updated_at=? WHERE bill_id=? AND status IN ('new','open')", now, b.id);
     await run("UPDATE bills SET status='cancelled', updated_at=? WHERE id=?", now, b.id);
   });
-  await log('owner', s.id, 'bill_cancelled', bill.table_no ? `Table ${bill.table_no}` : bill.name);
+  await log(s.who, s.id, 'bill_cancelled', (bill.table_no ? `Table ${bill.table_no}` : bill.name) + by(s));
   return OK;
 });
 // Undo for a bill closed or cancelled by mistake, the same day.
@@ -748,8 +821,50 @@ on('POST', '/api/bills/:pid/reopen', async ctx => {
       await run("UPDATE bills SET status='open', paid_at=NULL, pay_method='', updated_at=? WHERE id=?", now, bill.id);
     });
   } catch (e) { throw isDuplicate(e) ? new Fail(409, `Table ${bill.table_no} already has a new bill.`) : e; }
-  if (bill.status === 'cancelled') await log('owner', s.id, 'bill_reopened', bill.table_no ? `Table ${bill.table_no}` : bill.name);
+  if (bill.status === 'cancelled') await log(s.who, s.id, 'bill_reopened', (bill.table_no ? `Table ${bill.table_no}` : bill.name) + by(s));
   return OK;
+});
+
+// ---------- staff ----------
+// The owner adds staff with their own mobile number and a password. Staff handle orders and bills, and mark items sold out.
+const MAX_STAFF = 20;
+const staffOf = async shopId => (await all(`SELECT st.id, st.name, st.phone, st.created_at,
+    (SELECT COUNT(*) FROM sessions se WHERE se.staff_id=st.id AND se.kind='staff' AND se.expires>?)::int AS phones FROM staff st WHERE st.shop_id=? ORDER BY st.id`, Date.now(), shopId))
+  .map(r => ({ id: r.id, name: r.name, phone: r.phone, phones: r.phones, createdAt: r.created_at }));
+const myStaff = async ctx => {
+  const s = await owner(ctx);
+  return { s, m: (await get('SELECT * FROM staff WHERE id=? AND shop_id=?', idOf(ctx.params.id), s.id)) || fail(404, 'Staff member not found') };
+};
+on('GET', '/api/staff', async ctx => staffOf((await owner(ctx)).id));
+on('POST', '/api/staff', async ctx => {
+  const s = await owner(ctx), b = ctx.body, name = str(b.name, 40, 'Staff name'), phone = phoneOf(b.phone);
+  // Adding someone gives them the orders, so it needs the owner's password, like changing the UPI ID.
+  await confirmPass('pw:' + s.id, b.ownerPassword, s.pass, 'Your own password is wrong');
+  passOf(b.password, phone, [s.name, s.owner_name, name]);
+  const taken = 'This number already has a Billit login. Use the staff member\'s own mobile number.';
+  if (await get('SELECT id FROM shops WHERE phone=?', phone)) fail(409, taken);
+  if ((await get('SELECT COUNT(*)::int AS n FROM staff WHERE shop_id=?', s.id)).n >= MAX_STAFF) fail(409, `A shop can have up to ${MAX_STAFF} staff. Remove someone first.`);
+  try { await run('INSERT INTO staff (shop_id,name,phone,pass,created_at) VALUES (?,?,?,?,?)', s.id, name, phone, await hashPass(b.password), Date.now()); }
+  catch (e) { throw isDuplicate(e) ? new Fail(409, taken) : e; }
+  await log('owner', s.id, 'staff_added', name);
+  return staffOf(s.id);
+});
+// A new password logs the staff member out on every phone.
+on('POST', '/api/staff/:id/password', async ctx => {
+  const { s, m } = await myStaff(ctx);
+  await run('UPDATE staff SET pass=? WHERE id=?', await hashPass(passOf(ctx.body.password, m.phone, [s.name, s.owner_name, m.name])), m.id);
+  await run('DELETE FROM sessions WHERE staff_id=?', m.id);
+  await log('owner', s.id, 'staff_password_reset', m.name);
+  return staffOf(s.id);
+});
+on('DELETE', '/api/staff/:id', async ctx => {
+  const { s, m } = await myStaff(ctx);
+  await tx(async () => {
+    await run('DELETE FROM sessions WHERE staff_id=?', m.id);      // their alerts go with their logins
+    await run('DELETE FROM staff WHERE id=?', m.id);
+  });
+  await log('owner', s.id, 'staff_removed', m.name);
+  return staffOf(s.id);
 });
 
 // ---------- the shop's Billit plan ----------
@@ -782,8 +897,7 @@ on('POST', '/api/plan/check', async ctx => {
 
 // ---------- the shop's Razorpay account ----------
 const gatewayPassword = async (s, b) => {
-  await limit('pw:' + s.id, 10, 15 * MIN);
-  if (!await checkPass(b.password, s.pass)) fail(403, 'Your Billit password is wrong');
+  await confirmPass('pw:' + s.id, b.password, s.pass, 'Your Billit password is wrong');
 };
 on('GET', '/api/gateway', async ctx => {
   const s = await owner(ctx), g = await get('SELECT * FROM gateways WHERE shop_id=?', s.id);
@@ -839,7 +953,7 @@ on('PUT', '/api/items/:id', async ctx => {
   await run('UPDATE items SET category=?,name=?,description=?,diet=?,variants=?,lead_hours=?,allow_note=? WHERE id=?', ...itemInput(ctx.body), i.id);
   return { id: i.id };
 });
-on('POST', '/api/items/:id/available', async ctx => { await run('UPDATE items SET available=? WHERE id=?', ctx.body.available ? 1 : 0, (await myItem(ctx)).id); return OK; });
+on('POST', '/api/items/:id/available', async ctx => { await run('UPDATE items SET available=? WHERE id=?', ctx.body.available ? 1 : 0, (await myItem(ctx, openMember)).id); return OK; });
 // A whole category at once: rename it (an existing name joins the two), or mark every item in it sold out or back on.
 const myCategory = async (ctx, s) => {
   const name = str(ctx.body.category, 40, 'Category');
@@ -852,7 +966,7 @@ on('POST', '/api/categories/rename', async ctx => {
   return OK;
 });
 on('POST', '/api/categories/available', async ctx => {
-  const s = await openOwner(ctx), name = await myCategory(ctx, s);
+  const s = await openMember(ctx), name = await myCategory(ctx, s);
   await run('UPDATE items SET available=? WHERE shop_id=? AND category=? AND deleted=0', ctx.body.available ? 1 : 0, s.id, name);
   return OK;
 });
@@ -896,7 +1010,7 @@ on('POST', '/api/import/photo', async ctx => {
 }, 4_400_000);
 
 on('GET', '/api/orders', async ctx => {
-  const s = await owner(ctx), now = Date.now(), since = now - 2 * DAY;
+  const s = await member(ctx), now = Date.now(), since = now - 2 * DAY;
   await expire(s.id);
   await checkPending(s);
   // An order reaches the shop only once the customer has paid. Unpaid ones are kept apart, with no alert,
@@ -913,11 +1027,12 @@ on('GET', '/api/orders', async ctx => {
   const bills = await billsOf(s.id, since);
   return { active: active.map(orderOut), done: done.map(orderOut), unpaid: unpaid.map(orderOut), paused: !!s.paused, blocked: !!s.blocked, gatewayError: !!s.gateway_error, plan: planOf(s), tomorrow: dayStart(istDay(now)) + DAY, now, bills };
 });
-on('POST', '/api/orders/seen', async ctx => { await run('UPDATE orders SET seen=1 WHERE shop_id=? AND seen=0 AND claimed_at IS NOT NULL', (await owner(ctx)).id); return OK; });
+on('POST', '/api/orders/seen', async ctx => { await run('UPDATE orders SET seen=1 WHERE shop_id=? AND seen=0 AND claimed_at IS NOT NULL', (await member(ctx)).id); return OK; });
 on('POST', '/api/orders/:pid/status', async ctx => {
-  const s = await owner(ctx), o = await orderByPid(ctx.params.pid), { from, to } = ctx.body;
+  const s = await member(ctx), o = await orderByPid(ctx.params.pid), { from, to } = ctx.body;
   const clash = 'This order was just changed on another screen.';
   if (o.shop_id !== s.id) fail(404, 'Order not found');
+  if (s.who === 'staff' && (to === 'refunded' || from === 'refunded')) fail(403, 'Only the shop owner can mark refunds.');
   if (o.status !== from) fail(409, clash);
   if (!NEXT[from]?.includes(to)) fail(400, 'That change is not allowed');
   // Pay-later orders are accepted into their bill, and are paid when the whole bill is.
@@ -938,7 +1053,7 @@ on('POST', '/api/orders/:pid/status', async ctx => {
 });
 // "+5 min" moves the time on, "Ready now" ends it, and a finished order can be brought back for a few more minutes.
 on('POST', '/api/orders/:pid/time', async ctx => {
-  const s = await owner(ctx), o = await orderByPid(ctx.params.pid), now = Date.now(), { minutes, done } = ctx.body;
+  const s = await member(ctx), o = await orderByPid(ctx.params.pid), now = Date.now(), { minutes, done } = ctx.body;
   if (o.shop_id !== s.id) fail(404, 'Order not found');
   if (!['paid', 'open'].includes(o.status)) fail(409, 'Only orders being made have a timer');
   if (!done && !(Number.isInteger(minutes) && minutes >= 1 && minutes <= 60)) fail(400, 'Add 1 to 60 minutes');
@@ -1054,9 +1169,11 @@ on('GET', '/uploads/:id.:ext', async ctx => {
 
 // ---------- routes: Billit team ----------
 on('POST', '/api/admin/login', async ctx => {
-  await limit('admin:' + clientIp(ctx.req), 8, 15 * MIN);
+  const ip = clientIp(ctx.req);
+  await limit('admin:' + ip, 8, 15 * MIN);
+  await limit('admin:all', 30, HOUR, 'Admin login is paused for a while after many wrong tries.');      // however many networks are used
   if (!crypto.timingSafeEqual(Buffer.from(sha(String(ctx.body.password ?? ''))), Buffer.from(sha(adminPassword())))) {
-    await log('admin', null, 'login_failed');
+    await log('admin', null, 'login_failed', `from ${ip}`);
     fail(401, 'Wrong password');
   }
   await startSession(ctx, 'admin', null);
@@ -1091,8 +1208,8 @@ on('GET', '/api/admin', async ctx => {
 on('GET', '/api/admin/export', async ctx => {
   await admin(ctx);
   const out = { exportedAt: new Date().toISOString() };
-  for (const t of ['shops', 'items', 'orders', 'reports', 'log', 'plan_payments']) out[t] = await all(`SELECT * FROM ${t} ORDER BY id`);
-  for (const s of out.shops) delete s.pass;
+  for (const t of ['shops', 'staff', 'items', 'orders', 'reports', 'log', 'plan_payments']) out[t] = await all(`SELECT * FROM ${t} ORDER BY id`);
+  for (const s of [...out.shops, ...out.staff]) delete s.pass;
   await log('admin', null, 'data_downloaded');
   ctx.res.setHeader('Content-Disposition', `attachment; filename="billit-${istDay(Date.now())}.json"`);
   return out;

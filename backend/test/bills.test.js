@@ -4,6 +4,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { keep } from './jar.js';
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'billit-'));
 Object.assign(process.env, { DATA_DIR: dir, ADMIN_PASSWORD: 'team-password', BASE_URL: '', TRUST_PROXY: '', BILLIT_RAZORPAY_KEY_ID: '', BILLIT_RAZORPAY_KEY_SECRET: '' });
@@ -12,7 +13,7 @@ const client = () => {
   let cookie = '';
   return async (method, url, body) => {
     const r = await fetch(base + url, { method, headers: { 'Content-Type': 'application/json', cookie }, body: body && JSON.stringify(body) });
-    cookie = r.headers.get('set-cookie')?.split(';')[0] || cookie;
+    cookie = keep(cookie, r);
     return { status: r.status, data: await r.json() };
   };
 };

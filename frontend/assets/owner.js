@@ -3,7 +3,7 @@ import * as alerts from './alerts.js';
 import { parseMenu, parsePrices, showPrices } from './menu-text.js';
 
 const params = new URLSearchParams(location.search);
-let shop, menu, links, tab = 'orders', orders = null, ordersKey = '', view = params.get('view') || 'now', report = { span: 1, day: '' };
+let me, shop, menu, links, tab = 'orders', orders = null, ordersKey = '', view = params.get('view') || 'now', report = { span: 1, day: '' };
 
 // ---------- log in and register ----------
 let stopHero;
@@ -21,7 +21,7 @@ function welcome(mode = 'register') {
     setTimeout(() => import('./hero.js').then(m => { if (stage.isConnected && m.canShow()) stopHero = m.startHero(stage); }).catch(() => {}), 60);
   }
   $('#side').innerHTML = `<div class="formbox stack"><div><h2>${reg ? 'Set up your shop' : 'Welcome back'}</h2>
-    <p class="soft">${reg ? 'Let customers scan, order and pay from their own phone.' : 'Log in to your shop.'}</p></div>
+    <p class="soft">${reg ? 'Let customers scan, order and pay from their own phone.' : 'Log in to your shop. Staff log in with their own mobile number.'}</p></div>
     <form class="card stack">
       ${reg ? `<label>Shop name<input name="name" required maxlength="60" autocomplete="organization"></label>
       <label>What kind of shop?<select name="kind" required>${kindOptions('')}</select></label>
@@ -34,7 +34,7 @@ function welcome(mode = 'register') {
       ${reg ? '<p class="soft">Free for 3 months, then ₹105 a month. By registering you agree to the <a href="/terms">terms</a> and <a href="/privacy">privacy policy</a>.</p>' : ''}
       <button class="primary full">${reg ? 'Create my shop' : 'Log in'}</button></form>
     <p class="center"><button class="plain" id="swap">${reg ? 'I already have a shop. Log in' : 'Register a new shop'}</button></p>
-    ${reg ? '' : '<p class="soft center">Forgot your password? Contact the Billit team to reset it.</p>'}</div>`;
+    ${reg ? '' : '<p class="soft center">Forgot your password? Staff can ask their shop owner for a new one. Owners can contact the Billit team.</p>'}</div>`;
   $('#swap').onclick = () => welcome(reg ? 'login' : 'register');
   submit($('form'), async f => {
     await api('POST', `/api/${mode}`, Object.fromEntries(new FormData(f)));
@@ -62,24 +62,31 @@ const kindOptions = now => (now ? '' : '<option value="">Choose one</option>') +
 
 let plan;
 const planDay = () => new Date(plan.until).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata', day: 'numeric', month: 'long', year: 'numeric' });
-async function reload() { ({ shop, menu, plan, ...links } = await api('GET', '/api/me')); }
+async function reload() { ({ me, shop, menu, plan, ...links } = await api('GET', '/api/me')); }
+// Staff take orders, run bills and mark items sold out. Everything about money and settings is for the owner.
+const boss = () => me.role === 'owner';
+// Parts of the screens the owner has switched off in the Shop tab.
+const hid = k => shop.hide.includes(k);
 
 // ---------- frame ----------
-const TABS = { orders: 'Orders', menu: 'Menu', qr: 'QR code', reports: 'Reports', shop: 'Shop' };
+const tabs = () => (boss() ? { orders: 'Orders', menu: 'Menu', qr: 'QR code', ...(hid('reports') ? {} : { reports: 'Reports' }), shop: 'Shop' }
+  : { orders: 'Orders', menu: 'Menu', account: 'My account' });
 function frame() {
   $('#sitefoot')?.remove();      // only for visitors who are not logged in
-  $('#app').innerHTML = `<header class="brandbar noprint"><img class="logo" src="/logo-on-pink.svg" alt="Billit"><b>${esc(shop.name)}</b></header><nav class="tabs noprint">${Object.entries(TABS).map(([k, v]) => `<button data-tab="${k}" aria-current="${k === tab}">${v}</button>`).join('')}</nav>
+  const all = tabs();
+  if (!all[tab]) tab = 'orders';
+  $('#app').innerHTML = `<header class="brandbar noprint"><img class="logo" src="/logo-on-pink.svg" alt="Billit"><span class="who"><b>${esc(shop.name)}</b>${boss() ? '' : `<small>${esc(me.name)} · Staff</small>`}</span></header><nav class="tabs noprint">${Object.entries(all).map(([k, v]) => `<button data-tab="${k}" aria-current="${k === tab}">${v}</button>`).join('')}</nav>
     <p id="offline" class="note warn noprint" style="margin:10px 16px 0" hidden>No internet. Orders are not updating.</p>
     <div id="alert" class="noprint" style="margin:10px 16px 0"></div><main id="main" class="wrap ${['orders', 'menu'].includes(tab) ? 'wide' : ''}"></main>`;
   if (plan.locked && ['menu', 'qr', 'reports'].includes(tab)) drawLocked();
-  else ({ orders: drawOrders, menu: drawMenu, qr: drawQr, reports: drawReports, shop: drawShop })[tab]();
+  else ({ orders: drawOrders, menu: drawMenu, qr: drawQr, reports: drawReports, shop: drawShop, account: drawAccount })[tab]();
   drawAlert();
 }
 
 // When the plan has ended, staff can still finish orders that came in before.
 function drawLocked() {
   $('#main').innerHTML = `<div class="card stack center"><h1>Your shop is locked</h1><p>Your ${plan.free ? 'free months' : 'Billit plan'} ended on ${planDay()}. Customers cannot order until you pay.</p>
-    <p class="soft">Your menu, orders and reports are safe and come back as soon as you pay.</p><a class="btn primary full" href="/plan">Pay ${money(plan.price)} a month</a></div>`;
+    <p class="soft">Your menu, orders and reports are safe and come back as soon as you pay.</p>${boss() ? `<a class="btn primary full" href="/plan">Pay ${money(plan.price)} a month</a>` : '<p><b>Ask the shop owner to pay.</b></p>'}</div>`;
 }
 
 // ---------- orders ----------
@@ -130,10 +137,10 @@ function drawAlert() {
   if (!box) return;
   document.title = n ? `(${n}) new order · Billit` : `${shop.name} · Billit`;
   const html = (shop.blocked ? '<p class="note warn">Your shop is blocked and cannot take orders. Please contact the Billit team.</p>' : '')
-    + (plan.locked ? `<p class="note warn"><b>Your shop is locked because your ${plan.free ? 'free months have' : 'Billit plan has'} ended.</b> You can finish the orders you already have. <a href="/plan">Pay to open it again</a></p>`
-      : plan.soon ? `<p class="note warn">Your ${plan.free ? 'free months end' : 'Billit plan ends'} on <b>${planDay()}</b>. <a href="/plan">Pay ${money(plan.price)} a month</a> to keep your shop open.</p>` : '')
+    + (plan.locked ? `<p class="note warn"><b>Your shop is locked because your ${plan.free ? 'free months have' : 'Billit plan has'} ended.</b> You can finish the orders you already have. ${boss() ? '<a href="/plan">Pay to open it again</a>' : 'Ask the shop owner to pay.'}</p>`
+      : plan.soon && boss() ? `<p class="note warn">Your ${plan.free ? 'free months end' : 'Billit plan ends'} on <b>${planDay()}</b>. <a href="/plan">Pay ${money(plan.price)} a month</a> to keep your shop open.</p>` : '')
     + (n ? `<button class="primary full" data-act="seen">${n} new order${n > 1 ? 's' : ''}. Tap to stop the sound</button>` : '')
-    + (shop.gateway && orders?.gatewayError ? '<p class="note warn"><b>Customers cannot pay right now.</b> Razorpay is refusing your keys. Open the Shop tab and connect it again.</p>' : '')
+    + (shop.gateway && orders?.gatewayError ? `<p class="note warn"><b>Customers cannot pay right now.</b> Razorpay is refusing the shop's keys. ${boss() ? 'Open the Shop tab and connect it again.' : 'Tell the shop owner.'}</p>` : '')
     + (shop.gateway?.test ? '<p class="note warn"><b>Razorpay is in test mode.</b> Orders marked paid are only tests, and no real money arrives. Do not give out food for them.</p>' : '')
     + (soundOn() ? '' : '<p class="note">Tap anywhere on this page to turn on the new-order sound.</p>');
   if (box.dataset.html !== html) { box.innerHTML = html; box.dataset.html = html; }
@@ -158,7 +165,7 @@ const alertCard = () => `<div class="card stack" id="alerts"><h2>New-order alert
   iphone: `<p>${IPHONE}</p>`,
   none: '<p>This browser cannot show alerts. Open Billit in Chrome on your phone to use them.</p>',
 }[alerts.state]}</div>`;
-function redrawAlerts() { if (tab === 'shop') { if ($('#alerts')) $('#alerts').outerHTML = alertCard(); } else if (tab === 'orders') drawOrders(); }
+function redrawAlerts() { if (tab === 'shop' || tab === 'account') { if ($('#alerts')) $('#alerts').outerHTML = alertCard(); } else if (tab === 'orders') drawOrders(); }
 
 const ACTIONS = {
   new: [['paid', 'Mark paid', 'primary'], ['cancelled', 'Cancel', 'danger']],
@@ -171,7 +178,7 @@ function orderCard(o) {
   const timing = ['paid', 'open'].includes(o.status) && o.readyAt > Date.now() + skew, advance = timing && o.pickupAt >= orders.tomorrow;
   const onBill = o.payMethod === 'later', billOf = o.billId && orders.bills.find(b => b.id === o.billId);
   const unpaid = !o.claimed && ['new', 'expired', 'cancelled'].includes(o.status), done = !timing && DONE[o.status];
-  const canRefund = !onBill && ['paid', 'preparing', 'ready', 'collected', 'not_collected'].includes(o.status);
+  const canRefund = boss() && !onBill && ['paid', 'preparing', 'ready', 'collected', 'not_collected'].includes(o.status);
   const actions = ACTIONS[onBill ? (o.status === 'new' ? 'accept' : '') : unpaid ? 'unpaid' : timing ? '' : o.status] || [];
   return `<article class="card order ${o.seen ? '' : 'fresh'}">
     <div class="row between"><span class="t num">#${esc(o.token)}</span>${o.table ? `<span class="tag table">Table ${o.table}</span>` : ''}<span class="soft">${time(o.createdAt)}</span></div>
@@ -221,9 +228,12 @@ function drawOrders() {
     return `<section class="stack"><h2>${title} <span class="soft num">${list.length}</span></h2>${list.map(orderCard).join('') || '<p class="soft">None</p>'}</section>`;
   };
   const bills = orders.bills.filter(b => b.status === 'open');
-  const tabs = [['now', `Today (${now.length})`], ...(bills.length || shop.payMode !== 'now' ? [['bills', `Bills (${bills.length})`]] : []), ['later', `Advance (${later.length})`], ['done', 'Finished'], ['unpaid', 'Not paid'], ['kitchen', 'Kitchen screen']];
+  // Advance stays while it has orders in it, even if switched off, so food for another day is never out of sight.
+  const views = [['now', `Today (${now.length})`], ...(bills.length || shop.payMode !== 'now' ? [['bills', `Bills (${bills.length})`]] : []), ...(later.length || !hid('advance') ? [['later', `Advance (${later.length})`]] : []),
+    ['done', 'Finished'], ...(hid('unpaid') ? [] : [['unpaid', 'Not paid']]), ...(hid('kitchen') ? [] : [['kitchen', 'Kitchen screen']])];
+  if (!views.some(([k]) => k === view)) view = 'now';
   $('#main').innerHTML = `<div class="stack">${offerAlerts()}<div class="row between">
-      <div class="row">${tabs.map(([k, v]) => `<button data-view="${k}" class="${k === view ? 'primary' : ''}">${v}</button>`).join('')}</div>
+      <div class="row">${views.map(([k, v]) => `<button data-view="${k}" class="${k === view ? 'primary' : ''}">${v}</button>`).join('')}</div>
       <div class="row">${plan.locked ? '' : `<a class="btn" href="/s/${esc(shop.slug)}?staff=1">Add counter order</a>`}<button data-act="pause">${orders.paused ? 'Resume orders' : 'Pause orders'}</button></div></div>
     ${orders.paused ? '<p class="note warn">Orders are paused. Customers can see the menu but cannot order.</p>' : ''}
     ${view === 'now' ? `<div class="queue">${col(shop.payMode === 'now' ? 'Check payment' : 'New', 'new')}${col('Being made', 'paid', 'open')}</div>`
@@ -252,26 +262,27 @@ const priceText = vs => {
 function drawMenu() {
   const old = $('.mboard'), keep = old && { x: old.scrollLeft, y: scrollY };
   const cats = menuCats = [...new Set(menu.map(i => i.category))], off = menu.filter(i => !i.available).length;
+  const edit = boss(), tag = edit ? 'button' : 'div';      // staff can only turn items on and off
   const row = i => `<li class="mrow ${i.available ? '' : 'out'}" data-find="${esc(`${i.name} ${i.category}`.toLowerCase())}">
       <label class="sw"><input type="checkbox" data-avail="${i.id}" aria-label="${esc(i.name)} available" ${i.available ? 'checked' : ''}></label>
-      <button class="mbtn" data-edit="${i.id}" aria-label="Edit ${esc(i.name)}">${i.photo ? `<img src="${esc(i.photo)}" alt="" loading="lazy">` : ''}
+      <${tag} class="mbtn" ${edit ? `data-edit="${i.id}" aria-label="Edit ${esc(i.name)}"` : ''}>${i.photo ? `<img src="${esc(i.photo)}" alt="" loading="lazy">` : ''}
         <span class="grow"><span class="nm">${esc(i.name)}</span> ${dietTag(i.diet)}${i.available ? '' : ' <span class="tag bad">Sold out</span>'}
           ${i.leadHours ? `<small class="soft">Needs ${i.leadHours} h notice</small>` : ''}</span>
-        <span class="num">${priceText(i.variants)}${i.variants.length > 1 ? `<small class="soft">${i.variants.length} sizes</small>` : ''}</span></button></li>`;
+        <span class="num">${priceText(i.variants)}${i.variants.length > 1 ? `<small class="soft">${i.variants.length} sizes</small>` : ''}</span></${tag}></li>`;
   const col = (c, n) => {
     const list = menu.filter(i => i.category === c), allOff = list.every(i => !i.available);
     return `<section class="mcol" data-col="${n}"><header><h2>${esc(c)}</h2><span class="soft">${list.length}</span></header>
-      <div class="colbar"><button class="plain" data-cat="${n}" data-catact="add">+ Add</button><button class="plain" data-cat="${n}" data-catact="rename">Rename</button>
+      <div class="colbar">${edit ? `<button class="plain" data-cat="${n}" data-catact="add">+ Add</button><button class="plain" data-cat="${n}" data-catact="rename">Rename</button>` : ''}
         <button class="plain" data-cat="${n}" data-catact="${allOff ? 'on' : 'off'}">${allOff ? 'Turn all on' : 'All sold out'}</button></div>
       <ul>${list.map(row).join('')}</ul></section>`;
   };
-  $('#main').innerHTML = `<div class="stack"><div class="row between"><div><h1>Menu</h1>${menu.length ? `<p class="soft">${menu.length} item${menu.length > 1 ? 's' : ''} in ${cats.length} categor${cats.length > 1 ? 'ies' : 'y'}${off ? `, ${off} sold out` : ''}. Tap an item to change it. The box turns it on or off.</p>` : ''}</div>
-      <div class="row"><button class="${menu.length ? '' : 'primary'}" data-act="import">Add whole menu</button><button class="${menu.length ? 'primary' : ''}" data-act="additem">Add item</button></div></div>
+  $('#main').innerHTML = `<div class="stack"><div class="row between"><div><h1>Menu</h1>${menu.length ? `<p class="soft">${menu.length} item${menu.length > 1 ? 's' : ''} in ${cats.length} categor${cats.length > 1 ? 'ies' : 'y'}${off ? `, ${off} sold out` : ''}. ${edit ? 'Tap an item to change it. ' : ''}The box turns it on or off.</p>` : ''}</div>
+      ${edit ? `<div class="row"><button class="${menu.length ? '' : 'primary'}" data-act="import">Add whole menu</button><button class="${menu.length ? 'primary' : ''}" data-act="additem">Add item</button></div>` : ''}</div>
     ${menu.length ? `<input type="search" id="find" placeholder="Find an item" aria-label="Find an item" maxlength="60" value="${esc(menuFind)}">
       ${cats.length > 1 ? `<nav class="cats jump" aria-label="Go to a category">${cats.map((c, n) => `<button data-jump="${n}">${esc(c)}</button>`).join('')}</nav>` : ''}
       <p class="soft" id="nofind" hidden>No item matches. Check the spelling, or add it with Add item.</p>
-      <div class="mboard">${cats.map(col).join('')}<button class="mcol newcol" data-act="newcat">+ New category</button></div>`
-    : '<p class="card">Add your whole menu from a photo or a list, or add items one by one. Then open the QR code tab.</p>'}</div>`;
+      <div class="mboard">${cats.map(col).join('')}${edit ? '<button class="mcol newcol" data-act="newcat">+ New category</button>' : ''}</div>`
+    : `<p class="card">${edit ? 'Add your whole menu from a photo or a list, or add items one by one. Then open the QR code tab.' : 'The menu is empty. The shop owner adds the items.'}</p>`}</div>`;
   const find = $('#find');
   if (find) { find.oninput = () => { menuFind = find.value; findItems(); }; findItems(); }
   if (keep) { $('.mboard') && ($('.mboard').scrollLeft = keep.x); scrollTo(0, keep.y); }
@@ -285,7 +296,7 @@ function findItems() {
     c.hidden = !shown;
     any ||= !!shown;
   }
-  $('.newcol').hidden = !!q;
+  if ($('.newcol')) $('.newcol').hidden = !!q;
   $('.jump')?.toggleAttribute('hidden', !!q);
   $('#nofind').hidden = any;
 }
@@ -514,9 +525,75 @@ async function logoData(file) {
   return c.toDataURL(png ? 'image/png' : 'image/jpeg', 0.88);
 }
 
+// What the owner can switch off on their screens. Switching something off only hides it: nothing stops working.
+const PARTS = [
+  ['razorpay', 'Razorpay', s => (s.gateway ? 'Automatic payment check. Connected, and it keeps working while hidden.' : 'Automatic payment check, in this tab.')],
+  ['gst', 'GST and FSSAI', s => (s.gstMode !== 'none' ? 'GST on bills. Your GST stays on while hidden.' : 'GST and licence number on bills.')],
+  ['look', 'Menu look and logo', () => 'How customers see your menu.'],
+  ['staff', 'Staff logins', () => 'Add and remove staff, in this tab.'],
+  ['reports', 'Reports', () => 'Sales and top items tab.'],
+  ['advance', 'Advance orders', () => 'Orders for another day. Still shown when there are some.'],
+  ['unpaid', 'Not paid', () => 'Orders customers did not pay for.'],
+  ['kitchen', 'Kitchen screen', () => 'A list of food to make, for a kitchen screen.'],
+];
+const partsCard = s => `<div class="card stack" id="parts"><div><h2>Show on my screen</h2><p class="soft">Switch off what your shop does not use. You can switch it back on any time. Order lists change for your staff too.</p></div>
+  <ul class="parts">${PARTS.map(([k, t, d]) => `<li><label class="toggle"><span><b>${t}</b><small>${d(s)}</small></span><input type="checkbox" role="switch" data-part="${k}" ${hid(k) ? '' : 'checked'}></label></li>`).join('')}</ul></div>`;
+
+// Staff log in on their own phones, so the owner never has to share their password.
+const staffCard = () => `<div class="card stack" id="staff"><div><h2>Staff logins</h2><p class="soft">Each staff member logs in on their own phone with their own mobile number. They can accept orders, run bills, add counter orders and mark items sold out. They cannot change prices or settings, see reports, or mark refunds.</p></div>
+    <div id="stafflist" aria-live="polite"><p class="soft">Loading…</p></div>
+    <details id="addbox"><summary class="btn">Add a staff member</summary><form id="addstaff" class="stack" style="margin-top:12px">
+      <label>Their name<input name="name" required maxlength="40" autocomplete="off"></label>
+      <label>Their mobile number <small>(they log in with it)</small><input name="phone" type="tel" inputmode="numeric" required maxlength="15" autocomplete="off"></label>
+      <label>Password for them <small>(at least 8 characters. Tell them, and they can change it)</small><input name="password" required minlength="8" maxlength="100" autocomplete="off" autocapitalize="none" spellcheck="false"></label>
+      <label>Your own password <small>(to confirm it is you)</small><input name="ownerPassword" type="password" required autocomplete="current-password"></label>
+      <p class="error" role="alert" hidden></p><div class="row"><button class="primary grow">Add staff member</button><button type="button" data-act="closeadd">Cancel</button></div></form></details></div>`;
+let staffList = [], staffAsk = 0;
+function drawStaff() {
+  const box = $('#stafflist');
+  if (!box) return;
+  box.innerHTML = staffList.length ? `<ul class="staffl">${staffList.map(m => `<li><div class="grow"><b>${esc(m.name)}</b> <span class="soft num">${esc(m.phone)}</span><br>
+      <small class="soft">${m.phones ? `Logged in on ${m.phones} phone${m.phones > 1 ? 's' : ''}` : 'Not logged in'}</small></div>
+      <div class="row"><button class="plain" data-staffpw="${m.id}">New password</button><button class="plain danger" data-staffdel="${m.id}">Remove</button></div></li>`).join('')}</ul>`
+    : '<p class="soft">No staff yet. Only you can log in.</p>';
+}
+async function loadStaff() {
+  const ask = ++staffAsk;
+  try { const list = await api('GET', '/api/staff'); if (ask === staffAsk) { staffList = list; drawStaff(); } }
+  catch (e) { if (ask === staffAsk && $('#stafflist')) $('#stafflist').innerHTML = `<p class="error">${esc(e.message)}</p>`; }
+}
+function staffPassword(m) {
+  const d = document.createElement('dialog');
+  d.innerHTML = `<form class="stack"><h2>New password for ${esc(m.name)}</h2><label>New password <small>(at least 8 characters)</small><input name="password" required minlength="8" maxlength="100" autocomplete="off" autocapitalize="none" spellcheck="false"></label>
+    <p class="soft">${esc(m.name)} is logged out on every phone and logs in again with this password.</p><p class="error" role="alert" hidden></p>
+    <div class="row"><button class="primary grow">Save</button><button type="button" data-close>Cancel</button></div></form>`;
+  document.body.append(d);
+  const f = $('form', d);
+  $('[data-close]', d).onclick = () => d.close();
+  d.onclose = () => d.remove();
+  submit(f, async () => {
+    staffList = await api('POST', `/api/staff/${m.id}/password`, { password: f.password.value });
+    staffAsk++;
+    drawStaff();
+    d.close();
+    toast(`New password saved for ${m.name}`);
+  });
+  d.showModal();
+}
+
+// A staff member's own page: alerts on their phone, their password, and logging out.
+function drawAccount() {
+  $('#main').innerHTML = `<div class="stack"><div class="card stack"><h2>${esc(me.name)}</h2><p>Staff at <b>${esc(shop.name)}</b>. You can accept orders, run bills, add counter orders and mark items sold out. For anything else, ask the shop owner.</p></div>
+    ${alertCard()}
+    <form id="pw" class="card stack"><h2>Change your password</h2><label>Current password<input type="password" name="current" required autocomplete="current-password"></label>
+      <label>New password<input type="password" name="next" required minlength="8" autocomplete="new-password"></label><p class="error" role="alert" hidden></p><button class="primary">Change password</button></form>
+    <button data-act="logout">Log out</button></div>`;
+  submit($('#pw'), async p => { await api('POST', '/api/password', Object.fromEntries(new FormData(p))); p.reset(); toast('Password changed'); });
+}
+
 function drawShop() {
   const s = shop;
-  $('#main').innerHTML = `<div class="stack"><div class="card row between"><div><h2>Your Billit plan</h2><p>${plan.locked ? 'Ended on' : plan.free ? 'Free until' : 'Paid until'} <b>${planDay()}</b>. Then ${money(plan.price)} a month.</p></div><a class="btn" href="/plan">See plan</a></div><h1>Shop details</h1><form id="details" class="card stack">
+  $('#main').innerHTML = `<div class="stack"><div class="card row between"><div><h2>Your Billit plan</h2><p>${plan.locked ? 'Ended on' : plan.free ? 'Free until' : 'Paid until'} <b>${planDay()}</b>. Then ${money(plan.price)} a month.</p></div><a class="btn" href="/plan">See plan</a></div>${partsCard(s)}<h1>Shop details</h1><form id="details" class="card stack">
       <label>Shop name<input name="name" required maxlength="60" value="${esc(s.name)}"></label>
       <label>Address<input name="address" maxlength="200" value="${esc(s.address)}"></label>
       <div class="row"><label class="grow">Kind of shop<select name="kind">${kindOptions(s.kind)}</select></label>
@@ -529,31 +606,47 @@ function drawShop() {
       <label>How customers pay<select name="payMode">${[['now', 'Pay now by UPI (the order reaches you after payment)'], ['later', 'Pay at the counter (orders come straight in, paid at the end)'], ['both', 'Customer chooses']].map(([k, v]) => `<option value="${k}" ${k === s.payMode ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
       <label>Number of tables <small>(0 if you have none. Write a number on each table. Customers type it, and each table gets one bill)</small><input name="tables" type="number" inputmode="numeric" min="0" max="200" required value="${s.tables}"></label>
       <p id="tabletip" class="note warn" role="status" ${needTables(s.kind, s.payMode, s.tables) ? '' : 'hidden'}>${TABLE_TIP}</p>
-      <div class="row"><label class="grow">GST on bills<select name="gstMode">${[['none', 'No GST'], ['included', 'Included in my prices'], ['extra', 'Added on top of my prices']].map(([k, v]) => `<option value="${k}" ${k === s.gstMode ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
+      <div id="gstbox" class="stack" ${hid('gst') ? 'hidden' : ''}><div class="row"><label class="grow">GST on bills<select name="gstMode">${[['none', 'No GST'], ['included', 'Included in my prices'], ['extra', 'Added on top of my prices']].map(([k, v]) => `<option value="${k}" ${k === s.gstMode ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
         <label class="grow">GST rate<select name="gstRate">${[5, 12, 18].map(r => `<option value="${r}" ${r === s.gstRate ? 'selected' : ''}>${r}%</option>`).join('')}</select></label></div>
       <p class="soft">Most restaurants charge 5% on top. Ask your CA which applies to you.</p>
       <label>GSTIN <small>(needed for GST, printed on bills)</small><input name="gstin" maxlength="20" value="${esc(s.gstin)}"></label>
-      <label>FSSAI licence number <small>(optional, printed on bills)</small><input name="fssai" maxlength="20" value="${esc(s.fssai)}"></label>
+      <label>FSSAI licence number <small>(optional, printed on bills)</small><input name="fssai" maxlength="20" value="${esc(s.fssai)}"></label></div>
       <p class="error" role="alert" hidden></p><button class="primary">Save</button></form>
-    ${lookCard(s)}
+    ${hid('look') ? '' : lookCard(s)}
     ${alertCard()}
-    ${gatewayCard(s)}
+    ${hid('staff') ? '' : staffCard()}
+    ${hid('razorpay') ? '' : gatewayCard(s)}
     <form id="pw" class="card stack"><h2>Change password</h2><label>Current password<input type="password" name="current" required autocomplete="current-password"></label>
       <label>New password<input type="password" name="next" required minlength="8" autocomplete="new-password"></label><p class="error" role="alert" hidden></p><button class="primary">Change password</button></form>
     <button data-act="logout">Log out</button></div>`;
   const lf = $('#look');
-  lf.logo.onchange = async () => {
-    const file = lf.logo.files[0];
-    if (!file) return;
-    try { await api('POST', '/api/shop/logo', { data: await logoData(file) }, 60000); await reload(); drawShop(); toast('Logo saved'); }
-    catch (e) { const err = $('.error', lf); err.textContent = e.message; err.hidden = false; }
-  };
-  submit(lf, async () => { await api('PUT', '/api/shop/look', { look: lf.look.value }); await reload(); drawShop(); toast('Saved. Open your menu to see it.'); });
+  if (lf) {
+    lf.logo.onchange = async () => {
+      const file = lf.logo.files[0];
+      if (!file) return;
+      try { await api('POST', '/api/shop/logo', { data: await logoData(file) }, 60000); await reload(); drawShop(); toast('Logo saved'); }
+      catch (e) { const err = $('.error', lf); err.textContent = e.message; err.hidden = false; }
+    };
+    submit(lf, async () => { await api('PUT', '/api/shop/look', { look: lf.look.value }); await reload(); drawShop(); toast('Saved. Open your menu to see it.'); });
+  }
+  if ($('#staff')) {
+    drawStaff();      // the last list straight away, then the fresh one
+    loadStaff();
+    submit($('#addstaff'), async a => {
+      const name = a.name.value.trim();
+      staffList = await api('POST', '/api/staff', Object.fromEntries(new FormData(a)));
+      staffAsk++;
+      a.reset();
+      $('#addbox').open = false;
+      drawStaff();
+      toast(`${name} can now log in on their phone`);
+    });
+  }
   const f = $('#details');
   f.upiId.oninput = () => { $('#confirm').hidden = f.upiId.value.trim() === s.upiId; };
   f.kind.onchange = f.payMode.onchange = f.tables.oninput = () => { $('#tabletip').hidden = !needTables(f.kind.value, f.payMode.value, Number(f.tables.value)); };
   submit(f, async () => { await api('PUT', '/api/shop', { ...Object.fromEntries(new FormData(f)), prepMin: Number(f.prepMin.value), tables: Number(f.tables.value), gstRate: Number(f.gstRate.value) }); await reload(); if (tab === 'shop') drawShop(); toast('Saved'); });
-  submit($('#gateway'), async g => {
+  if ($('#gateway')) submit($('#gateway'), async g => {
     const on = !!shop.gateway;
     if (on && !confirm('Disconnect Razorpay? Customers will pay your UPI ID directly, and you will check each payment yourself.')) return;
     await api(on ? 'DELETE' : 'PUT', '/api/gateway', Object.fromEntries(new FormData(g)));
@@ -634,10 +727,44 @@ document.addEventListener('click', async e => {
     else if (d.act === 'alerttest') { b.disabled = true; try { await api('POST', '/api/alerts/test', {}); toast('Test alert sent'); } finally { b.disabled = false; } }
     else if (d.act === 'alertlater') { localStorage.setItem(LATER, 1); redrawAlerts(); toast('You can turn on alerts in the Shop tab'); }
     else if (d.act === 'nologo') { if (confirm('Remove your logo?')) { await api('DELETE', '/api/shop/logo', {}); await reload(); drawShop(); toast('Logo removed'); } }
+    else if (d.act === 'closeadd') { $('#addstaff').reset(); $('.error', $('#addstaff')).hidden = true; $('#addbox').open = false; }
+    else if (d.staffpw) { const m = staffList.find(x => x.id === Number(d.staffpw)); if (m) staffPassword(m); }
+    else if (d.staffdel) {
+      const m = staffList.find(x => x.id === Number(d.staffdel));
+      if (!m || !confirm(`Remove ${m.name}? They are logged out at once and cannot log in again.`)) return;
+      b.disabled = true;
+      try { staffList = await api('DELETE', `/api/staff/${m.id}`, {}); staffAsk++; } finally { b.disabled = false; }
+      drawStaff();
+      toast(`${m.name} removed`);
+    }
     else if (d.act === 'logout') { await api('POST', '/api/logout', {}); location.href = '/'; }
   } catch (e2) { toast(e2.message); }
 });
+// The switches save at once. While one is saving the others wait, so two quick taps can't undo each other.
+let partsBusy = false;
+async function savePart(box) {
+  if (partsBusy) { box.checked = !box.checked; return; }
+  partsBusy = true;
+  const all = [...document.querySelectorAll('[data-part]')];
+  all.forEach(x => { x.disabled = true; });
+  const hide = all.filter(x => !x.checked).map(x => x.dataset.part);
+  try {
+    ({ hide: shop.hide } = await api('PUT', '/api/shop/hide', { hide }));
+    const y = scrollY;
+    frame();      // tabs and cards change
+    scrollTo(0, y);
+    $(`[data-part="${box.dataset.part}"]`)?.focus();
+    toast(`${PARTS.find(x => x[0] === box.dataset.part)[1]} ${box.checked ? 'shown' : 'hidden'}`);
+  } catch (e) {
+    box.checked = !box.checked;
+    toast(e.message);
+  } finally {
+    partsBusy = false;
+    document.querySelectorAll('[data-part]').forEach(x => { x.disabled = false; });
+  }
+}
 document.addEventListener('change', async e => {
+  if (e.target.dataset.part) { savePart(e.target); return; }
   const id = e.target.dataset.avail;
   if (!id) return;
   try { await api('POST', `/api/items/${id}/available`, { available: e.target.checked }); await reload(); if (tab === 'menu') drawMenu(); }
@@ -645,6 +772,7 @@ document.addEventListener('change', async e => {
 });
 
 async function start() {
+  staffList = [];
   try { await reload(); }
   catch (e) {
     if (e.status === 401) welcome('login');

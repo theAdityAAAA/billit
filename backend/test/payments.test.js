@@ -5,6 +5,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { keep } from './jar.js';
 
 // A pretend Razorpay that answers the same addresses as the real one.
 const KEY = 'rzp_test_abcdef1234', SECRET = 'razorpay-secret-value';
@@ -36,7 +37,7 @@ const client = () => {
   let cookie = '';
   return async (method, url, body, headers = {}) => {
     const r = await fetch(base + url, { method, headers: { 'Content-Type': 'application/json', cookie, ...headers }, body: typeof body === 'string' ? body : body && JSON.stringify(body) });
-    cookie = r.headers.get('set-cookie')?.split(';')[0] || cookie;
+    cookie = keep(cookie, r);
     const text = await r.text();
     return { status: r.status, headers: r.headers, text, data: r.headers.get('content-type')?.includes('json') ? JSON.parse(text) : text };
   };

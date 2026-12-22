@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { addMonths } from '../plan.js';
+import { keep } from './jar.js';
 
 const KEY = 'rzp_test_billitteam', SECRET = 'the-team-secret', DAY = 86400e3;
 const rzp = { orders: new Map(), down: false };
@@ -26,7 +27,7 @@ const client = () => {
   let cookie = '';
   return async (method, url, body) => {
     const r = await fetch(base + url, { method, headers: { 'Content-Type': 'application/json', cookie }, body: body && JSON.stringify(body) });
-    cookie = r.headers.get('set-cookie')?.split(';')[0] || cookie;
+    cookie = keep(cookie, r);
     const text = await r.text();
     return { status: r.status, text, headers: r.headers, data: r.headers.get('content-type')?.includes('json') ? JSON.parse(text) : text };
   };

@@ -13,16 +13,17 @@ const db = await import('../db.js');
 const server = http.createServer((await import('../app.js')).handler);
 let base, slug, item;
 
-// Every visitor can pretend to come from a different address.
-function visitor(ip) {
-  let cookie = '';
-  return async (method, url, body, headers = {}) => {
+// Every visitor can pretend to come from a different address, and keeps the cookies it is given, like a browser.
+function visitor(ip, jar = new Map()) {
+  const go = async (method, url, body, headers = {}) => {
+    const cookie = [...jar].map(([k, v]) => `${k}=${v}`).join('; ');
     const r = await fetch(base + url, { method, headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': ip, cookie, ...headers }, body: body && JSON.stringify(body) });
-    const set = r.headers.get('set-cookie');
-    if (set) cookie = set.split(';')[0];
+    for (const c of r.headers.getSetCookie()) { const [k, v] = c.split(';')[0].split('='); if (v) jar.set(k, v); else jar.delete(k); }
     const text = await r.text();
     return { status: r.status, headers: r.headers, data: r.headers.get('content-type')?.includes('json') ? JSON.parse(text) : text };
   };
+  go.jar = jar;
+  return go;
 }
 const owner = visitor('10.0.0.1'), thief = visitor('10.0.0.2'), customer = visitor('10.0.0.3');
 const reg = { name: 'Safe Cakes', ownerName: 'Ravi', phone: '9876543210', password: 'secret-pass', upiId: 'safe@okaxis' };
@@ -72,8 +73,60 @@ test('an item called __proto__ cannot damage the server', async () => {
 test('guessing a password is stopped, without locking the real owner out', async () => {
   const codes = [];
   for (let i = 0; i < 12; i++) codes.push((await visitor('10.1.1.1')('POST', '/api/login', { phone: reg.phone, password: 'guess' + i })).status);
+  assert.ok(codes.slice(0, 5).every(c => c === 401));      // earlier tests already used a few of this number's tries
+  assert.deepEqual(codes.slice(10), [429, 429]);
+  // The owner's own phone, now on another network, still gets in.
+  assert.equal((await visitor('10.1.1.2', owner.jar)('POST', '/api/login', { phone: reg.phone, password: reg.password })).status, 200);
+});
+
+test("guessing from many networks shares one small allowance, and the owner's phone is not affected", async () => {
+  const shop = { ...reg, name: 'Many Nets', ownerName: 'Meera', phone: '9876500021', password: 'tulip-river-93' };
+  const mine = visitor('10.2.0.1');
+  assert.equal((await mine('POST', '/api/register', shop)).status, 200);
+  assert.ok(mine.jar.has('billit_device'));
+  const codes = [];
+  for (let i = 0; i < 12; i++) codes.push((await visitor(`10.2.${i + 1}.9`)('POST', '/api/login', { phone: shop.phone, password: 'guess' + i })).status);
   assert.deepEqual(codes.slice(9), [401, 429, 429]);
-  assert.equal((await visitor('10.1.1.2')('POST', '/api/login', { phone: reg.phone, password: reg.password })).status, 200);
+  // Now even the right password from a new phone waits, so guessing can't go on...
+  const fresh = await visitor('10.2.99.9')('POST', '/api/login', { phone: shop.phone, password: shop.password });
+  assert.equal(fresh.status, 429);
+  assert.match(fresh.data.error, /phone you have used before/);
+  // ...but the phone that registered the shop logs in, even after logging out.
+  await mine('POST', '/api/logout', {});
+  assert.equal((await mine('POST', '/api/login', { phone: shop.phone, password: shop.password })).status, 200);
+  // A remembered phone of another shop counts as new here.
+  const other = visitor('10.2.98.9', new Map(owner.jar));
+  assert.equal((await other('POST', '/api/login', { phone: shop.phone, password: shop.password })).status, 429);
+  // A new password forgets every phone except the one that set it.
+  assert.equal((await mine('POST', '/api/password', { current: shop.password, next: 'quiet-harbour-58' })).status, 200);
+  const id = (await db.get('SELECT id FROM shops WHERE phone=?', shop.phone)).id;
+  assert.equal((await db.get("SELECT COUNT(*)::int AS n FROM sessions WHERE shop_id=? AND kind='device'", id)).n, 1);
+  const actions = (await db.all('SELECT action, detail FROM log WHERE shop_id=? ORDER BY id', id)).map(l => `${l.action} ${l.detail}`.trim());
+  assert.deepEqual(actions.slice(-2), ['logged_in on a phone used before', 'password_changed']);
+});
+
+test('a phone that was already logged in is remembered when it opens the shop', async () => {
+  const v = visitor('10.5.0.1', new Map([['billit_owner', owner.jar.get('billit_owner')]]));
+  assert.equal((await v('GET', '/api/me')).status, 200);
+  assert.ok(v.jar.has('billit_device'));
+  const again = (await v('GET', '/api/me')).headers.getSetCookie().filter(c => c.startsWith('billit_device='));
+  assert.equal(again.length, 0);      // only once
+});
+
+test('old passwords keep working, and are saved more strongly at the next login', async () => {
+  const shop = { ...reg, name: 'Old Hash', ownerName: 'Om', phone: '9876500022', password: 'maple-cloud-71' };
+  const v = visitor('10.3.0.1');
+  assert.equal((await v('POST', '/api/register', shop)).status, 200);
+  assert.match((await db.get('SELECT pass FROM shops WHERE phone=?', shop.phone)).pass, /^s2\$/);
+  // Saved the way Billit used to: Node's default scrypt, "salt:hash".
+  const crypto = await import('node:crypto'), old = `oldsalt:${crypto.scryptSync(shop.password, 'oldsalt', 32).toString('hex')}`;
+  await db.run('UPDATE shops SET pass=? WHERE phone=?', old, shop.phone);
+  assert.equal((await v('POST', '/api/login', { phone: shop.phone, password: 'wrong-one-11' })).status, 401);
+  assert.equal((await db.get('SELECT pass FROM shops WHERE phone=?', shop.phone)).pass, old);
+  assert.equal((await v('POST', '/api/login', { phone: shop.phone, password: shop.password })).status, 200);
+  const now = (await db.get('SELECT pass FROM shops WHERE phone=?', shop.phone)).pass;
+  assert.match(now, /^s2\$/);
+  assert.equal((await v('POST', '/api/login', { phone: shop.phone, password: shop.password })).status, 200);
 });
 
 test('guessing the admin password is stopped and recorded', async () => {
@@ -87,9 +140,9 @@ test('guessing the admin password is stopped and recorded', async () => {
 
 test('switching IPv6 address does not reset the limits', async () => {
   const codes = [];
-  for (let i = 0; i < 12; i++) codes.push((await visitor(`2401:4900:1c2a:77::${i + 1}`)('POST', '/api/login', { phone: reg.phone, password: 'x' + i })).status);
+  for (let i = 0; i < 12; i++) codes.push((await visitor(`2401:4900:1c2a:77::${i + 1}`)('POST', '/api/login', { phone: '9876543211', password: 'x' + i })).status);
   assert.equal(codes.at(-1), 429);
-  assert.equal((await visitor('2401:4900:1c2a:78::1')('POST', '/api/login', { phone: reg.phone, password: reg.password })).status, 200);
+  assert.equal((await visitor('2401:4900:1c2a:78::1')('POST', '/api/login', { phone: '9876543299', password: 'x' })).status, 401);
 });
 
 test('made-up or stolen-looking cookies do not log anyone in', async () => {
@@ -102,9 +155,20 @@ test('made-up or stolen-looking cookies do not log anyone in', async () => {
 });
 
 test('easy passwords are refused', async () => {
-  for (const password of ['12345678', 'Password123', '11111111', 'cake9876500001', 'short', ['a-long-password'], null]) {
+  for (const password of ['12345678', 'Password123', '11111111', 'cake9876500001', 'short', ['a-long-password'], null, 'safecakes1', 'Safe@Cakes2026', 'ravi@1234', 'CAKES#9999']) {
     assert.equal((await visitor('10.1.4.' + n++)('POST', '/api/register', { ...reg, phone: '9876500001', password })).status, 400, String(password));
   }
+  // A longer password that only mentions the name is fine.
+  assert.equal((await visitor('10.1.4.' + n++)('POST', '/api/register', { ...reg, phone: '9876500001', password: 'ravi-bakes-at-dawn-77' })).status, 200);
+});
+
+test('guessing the admin password from many networks is stopped too', async () => {
+  const codes = [];
+  for (let i = 0; i < 32; i++) codes.push((await visitor(`10.4.${i}.1`)('POST', '/api/admin/login', { password: 'guess' + i })).status);
+  assert.ok(codes.slice(0, 20).every(c => c === 401 || c === 429));
+  assert.equal(codes.at(-1), 429);
+  const admin = visitor('10.1.2.2'), login = await admin('POST', '/api/admin/login', { password: 'team-password' });
+  assert.equal(login.status, 429);
 });
 
 test('another website cannot act as the logged-in owner', async () => {

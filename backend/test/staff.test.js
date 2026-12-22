@@ -1,0 +1,275 @@
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { keep } from './jar.js';
+
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'billit-'));
+Object.assign(process.env, { DATA_DIR: dir, ADMIN_PASSWORD: 'team-password', BASE_URL: '', TRUST_PROXY: '', BILLIT_RAZORPAY_KEY_ID: '', BILLIT_RAZORPAY_KEY_SECRET: '' });
+let db, server, base, slug, dal, n = 0;
+// Each client is one phone, with its own cookies.
+const client = () => {
+  let cookie = '';
+  const go = async (method, url, body) => {
+    const r = await fetch(base + url, { method, headers: { 'Content-Type': 'application/json', cookie }, body: body && JSON.stringify(body) });
+    cookie = keep(cookie, r);
+    return { status: r.status, data: await r.json() };
+  };
+  return go;
+};
+const owner = client(), other = client(), guest = client();
+const reg = { name: 'Sharma Dhaba', ownerName: 'Om', phone: '9876543210', password: 'secret-pass', upiId: 'om@okaxis', kind: 'restaurant' };
+const OWNER_PW = reg.password;
+const add = (who, body) => who('POST', '/api/staff', { name: 'Ravi', phone: '9000000001', password: 'tea-and-toast-7', ownerPassword: OWNER_PW, ...body });
+// Like real staff, each person keeps using their own phone unless a test needs another one.
+const phones = {};
+const login = async (phone, password, fresh = false) => { const c = fresh ? client() : (phones[phone] ??= client()); return { c, r: await c('POST', '/api/login', { phone, password }) }; };
+const order = over => guest('POST', `/api/s/${slug}/orders`, { clientKey: 'k' + ++n, device: 'd' + n, name: 'Asha', items: [{ id: dal, variant: '', qty: 1 }], expectedTotal: 18000, pay: 'later', table: 3, ...over });
+const logs = async action => (await db.all('SELECT detail FROM log WHERE action=? ORDER BY id', action)).map(r => r.detail);
+
+before(async () => {
+  db = await import('../db.js');
+  server = http.createServer((await import('../app.js')).handler);
+  await new Promise(r => server.listen(0, r));
+  base = `http://localhost:${server.address().port}`;
+  assert.equal((await owner('POST', '/api/register', reg)).status, 200);
+  assert.equal((await other('POST', '/api/register', { ...reg, name: 'Other Cafe', ownerName: 'Meera', phone: '9876543211' })).status, 200);
+  assert.equal((await owner('PUT', '/api/shop', { name: reg.name, opens: '00:00', closes: '23:59', upiId: reg.upiId, payMode: 'both', tables: 10, gstMode: 'none', gstRate: 5 })).status, 200);
+  slug = (await owner('GET', '/api/me')).data.shop.slug;
+  dal = (await owner('POST', '/api/items', { category: 'Main', name: 'Dal Tadka', variants: [{ label: '', price: 180 }] })).data.id;
+});
+after(async () => { server.close(); server.closeAllConnections(); await db.close(); fs.rmSync(dir, { recursive: true, force: true }); });
+
+test('the owner adds a staff member, who logs in with their own number and is told apart from the owner', async () => {
+  const r = await add(owner);
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.data.map(m => [m.name, m.phone, m.phones]), [['Ravi', '9000000001', 0]]);
+  assert.ok(!JSON.stringify(r.data).includes('pass'));
+  const { c, r: lr } = await login('9000000001', 'tea-and-toast-7');
+  assert.equal(lr.status, 200);
+  const me = (await c('GET', '/api/me')).data;
+  assert.deepEqual(me.me, { role: 'staff', name: 'Ravi' });
+  assert.equal(me.shop.slug, slug);
+  assert.deepEqual((await owner('GET', '/api/me')).data.me, { role: 'owner', name: 'Om' });
+  assert.equal((await owner('GET', '/api/staff')).data[0].phones, 1);
+  assert.deepEqual(await logs('staff_added'), ['Ravi']);
+  assert.ok((await logs('logged_in')).some(d => d.startsWith('Ravi ')));
+});
+
+test('adding staff needs the owner, their password, a new number and a hard password', async () => {
+  const before = (await owner('GET', '/api/staff')).data.length;
+  assert.equal((await add(owner, { phone: '9000000002', ownerPassword: 'wrong-pass-1' })).status, 403);
+  assert.equal((await add(owner, { phone: '9000000002', ownerPassword: undefined })).status, 403);
+  assert.equal((await add(owner, { phone: '9000000001' })).status, 409);      // already staff here
+  assert.equal((await add(owner, { phone: '9876543211' })).status, 409);      // another shop's owner
+  assert.equal((await add(owner, { phone: reg.phone })).status, 409);         // the owner's own number
+  assert.equal((await add(other, { phone: '9000000001', ownerPassword: OWNER_PW })).status, 409);      // staff at another shop
+  assert.equal((await add(owner, { phone: '9000000002', password: 'short' })).status, 400);
+  assert.equal((await add(owner, { phone: '9000000002', password: '12345678' })).status, 400);
+  assert.equal((await add(owner, { phone: '9000000002', name: 'Priya', password: 'priya@1234' })).status, 400);      // their own name
+  assert.equal((await add(owner, { phone: '9000000002', password: 'sharmadhaba1' })).status, 400);                // the shop's name
+  assert.equal((await add(owner, { phone: '12', name: 'Priya' })).status, 400);
+  assert.equal((await add(owner, { phone: '9000000002', name: '' })).status, 400);
+  assert.equal((await add(owner, { phone: '9000000002', name: 'x'.repeat(41) })).status, 400);
+  assert.equal((await add(guest, { phone: '9000000002' })).status, 401);
+  assert.equal((await owner('GET', '/api/staff')).data.length, before);
+});
+
+test('a staff number cannot register a shop, and a staff member cannot add staff', async () => {
+  const c = client();
+  assert.equal((await c('POST', '/api/register', { ...reg, name: 'Ravi Snacks', phone: '9000000001' })).status, 409);
+  const { c: ravi } = await login('9000000001', 'tea-and-toast-7');
+  assert.equal((await add(ravi, { phone: '9000000003', ownerPassword: 'tea-and-toast-7' })).status, 403);
+  assert.equal((await ravi('GET', '/api/staff')).status, 403);
+});
+
+test('staff run orders and bills, and mark items sold out', async () => {
+  const { c: ravi } = await login('9000000001', 'tea-and-toast-7');
+  const o = (await order()).data;
+  const list = (await ravi('GET', '/api/orders')).data;
+  assert.ok(list.active.some(x => x.pid === o.pid));
+  assert.equal((await ravi('POST', `/api/orders/${o.pid}/status`, { from: 'new', to: 'open' })).status, 200);
+  assert.equal((await ravi('POST', '/api/orders/seen', {})).status, 200);
+  assert.equal((await ravi('POST', `/api/orders/${o.pid}/time`, { minutes: 5 })).status, 200);
+  assert.equal((await ravi('POST', `/api/bills/${o.bill}/close`, { method: 'cash' })).status, 200);
+  assert.equal((await ravi('POST', `/api/bills/${o.bill}/reopen`, {})).status, 200);
+  assert.equal((await ravi('POST', `/api/bills/${o.bill}/close`, { method: 'upi' })).status, 200);
+  const o2 = (await order({ table: 4 })).data;
+  assert.equal((await ravi('POST', `/api/bills/${o2.bill}/cancel`, {})).status, 200);
+  assert.deepEqual(await logs('bill_cancelled'), ['Table 4 · by Ravi']);
+  // a counter order
+  const counter = await ravi('POST', `/api/s/${slug}/orders`, { staff: true, clientKey: 'c1', name: 'Walk-in', items: [{ id: dal, variant: '', qty: 2 }], expectedTotal: 36000, payMethod: 'cash' });
+  assert.equal(counter.status, 200);
+  // sold out, one item and a whole category
+  assert.equal((await ravi('POST', `/api/items/${dal}/available`, { available: false })).status, 200);
+  assert.equal((await ravi('GET', '/api/me')).data.menu.find(i => i.id === dal).available, false);
+  assert.equal((await ravi('POST', '/api/categories/available', { category: 'Main', available: true })).status, 200);
+  assert.equal((await ravi('POST', '/api/pause', { paused: true })).status, 200);
+  assert.equal((await ravi('POST', '/api/pause', { paused: false })).status, 200);
+});
+
+test('staff cannot touch money, settings, the menu, reports or refunds', async () => {
+  const { c: ravi } = await login('9000000001', 'tea-and-toast-7');
+  const shop = { name: 'Taken Over', opens: '00:00', closes: '23:59', upiId: 'thief@okaxis', password: 'tea-and-toast-7' };
+  const tries = [
+    ['PUT', '/api/shop', shop], ['PUT', '/api/shop/hide', { hide: [] }], ['PUT', '/api/shop/look', { look: 'classic' }],
+    ['PUT', '/api/gateway', { keyId: 'rzp_test_x', keySecret: 'y', password: 'tea-and-toast-7' }], ['DELETE', '/api/gateway', { password: 'tea-and-toast-7' }], ['GET', '/api/gateway'],
+    ['POST', '/api/items', { category: 'Main', name: 'Free Food', variants: [{ label: '', price: 1 }] }],
+    ['PUT', `/api/items/${dal}`, { category: 'Main', name: 'Dal Tadka', variants: [{ label: '', price: 1 }] }], ['DELETE', `/api/items/${dal}`, {}],
+    ['POST', '/api/categories/rename', { category: 'Main', to: 'Gone' }], ['POST', '/api/import', { items: [{ name: 'X', category: 'Y', variants: [{ label: '', price: 100 }] }] }],
+    ['GET', '/api/reports?span=1&day='], ['GET', '/api/qr'], ['GET', '/api/plan'], ['POST', '/api/plan/pay', { months: 1 }], ['POST', '/api/plan/check', {}],
+    ['GET', '/api/staff'], ['DELETE', '/api/staff/1', {}], ['POST', '/api/staff/1/password', { password: 'my-own-pass-9' }],
+  ];
+  for (const [m, u, b] of tries) assert.equal((await ravi(m, u, b)).status, 403, `${m} ${u}`);
+  const s = (await owner('GET', '/api/me')).data;
+  assert.equal(s.shop.upiId, reg.upiId);
+  assert.equal(s.menu.find(i => i.id === dal).variants[0].price, 18000);
+  // refunds, both ways
+  const paid = await ravi('POST', `/api/s/${slug}/orders`, { staff: true, clientKey: 'c2', name: 'Walk-in', items: [{ id: dal, variant: '', qty: 1 }], expectedTotal: 18000, payMethod: 'cash' });
+  assert.equal((await ravi('POST', `/api/orders/${paid.data.pid}/status`, { from: 'paid', to: 'refunded' })).status, 403);
+  assert.equal((await owner('POST', `/api/orders/${paid.data.pid}/status`, { from: 'paid', to: 'refunded' })).status, 200);
+  assert.equal((await ravi('POST', `/api/orders/${paid.data.pid}/status`, { from: 'refunded', to: 'paid' })).status, 403);
+});
+
+test("staff cannot see or change another shop's orders", async () => {
+  const { c: ravi } = await login('9000000001', 'tea-and-toast-7');
+  const otherSlug = (await other('GET', '/api/me')).data.shop.slug;
+  assert.equal((await other('PUT', '/api/shop', { name: 'Other Cafe', opens: '00:00', closes: '23:59', upiId: 'meera@okaxis', password: OWNER_PW, payMode: 'both', tables: 5, gstMode: 'none', gstRate: 5 })).status, 200);
+  const item = (await other('POST', '/api/items', { category: 'Tea', name: 'Chai', variants: [{ label: '', price: 20 }] })).data.id;
+  const o = (await guest('POST', `/api/s/${otherSlug}/orders`, { clientKey: 'x1', device: 'dx', name: 'Asha', items: [{ id: item, variant: '', qty: 1 }], expectedTotal: 2000, pay: 'later', table: 1 })).data;
+  assert.ok(!(await ravi('GET', '/api/orders')).data.active.some(x => x.pid === o.pid));
+  assert.notEqual((await ravi('POST', `/api/orders/${o.pid}/status`, { from: 'new', to: 'open' })).status, 200);
+  assert.notEqual((await ravi('POST', `/api/bills/${o.bill}/close`, { method: 'cash' })).status, 200);
+  assert.notEqual((await ravi('POST', `/api/items/${item}/available`, { available: false })).status, 200);
+  assert.equal((await ravi('POST', `/api/s/${otherSlug}/orders`, { staff: true, clientKey: 'x2', name: 'W', items: [{ id: item, variant: '', qty: 1 }], expectedTotal: 2000, payMethod: 'cash' })).status, 403);
+  // and another owner cannot remove or reset this shop's staff
+  const id = (await owner('GET', '/api/staff')).data[0].id;
+  assert.equal((await other('DELETE', `/api/staff/${id}`, {})).status, 404);
+  assert.equal((await other('POST', `/api/staff/${id}/password`, { password: 'hijacked-pass-1' })).status, 404);
+});
+
+test('a new password from the owner logs the staff member out everywhere, and the old one stops working', async () => {
+  const id = (await owner('GET', '/api/staff')).data[0].id;
+  const { c: ravi } = await login('9000000001', 'tea-and-toast-7');
+  assert.equal((await owner('POST', `/api/staff/${id}/password`, { password: 'short' })).status, 400);
+  assert.equal((await ravi('GET', '/api/me')).status, 200);      // a refused password changes nothing
+  const r = await owner('POST', `/api/staff/${id}/password`, { password: 'masala-dosa-42' });
+  assert.equal(r.status, 200);
+  assert.equal(r.data[0].phones, 0);
+  assert.equal((await ravi('GET', '/api/me')).status, 401);
+  assert.equal((await login('9000000001', 'tea-and-toast-7')).r.status, 401);
+  assert.equal((await login('9000000001', 'masala-dosa-42')).r.status, 200);
+  assert.deepEqual(await logs('staff_password_reset'), ['Ravi']);
+  assert.equal((await owner('POST', '/api/staff/999999/password', { password: 'masala-dosa-43' })).status, 404);
+  assert.equal((await owner('POST', '/api/staff/abc/password', { password: 'masala-dosa-43' })).status, 404);
+});
+
+test('staff change their own password, and the owner changing theirs keeps staff logged in', async () => {
+  const { c: ravi } = await login('9000000001', 'masala-dosa-42');
+  const { c: ravi2 } = await login('9000000001', 'masala-dosa-42', true);
+  assert.equal((await ravi('POST', '/api/password', { current: 'wrong-one-123', next: 'idli-sambar-88' })).status, 403);
+  assert.equal((await ravi('POST', '/api/password', { current: 'masala-dosa-42', next: 'ravi-1234' })).status, 400);      // their own name
+  assert.equal((await ravi('POST', '/api/password', { current: 'masala-dosa-42', next: 'idli-sambar-88' })).status, 200);
+  assert.equal((await ravi('GET', '/api/me')).status, 200);       // this phone stays in
+  assert.equal((await ravi2('GET', '/api/me')).status, 401);      // their other phone is out
+  assert.equal((await owner('GET', '/api/me')).status, 200);      // the owner is untouched
+  assert.equal((await login('9000000001', 'idli-sambar-88')).r.status, 200);
+  // The owner's new password logs out the owner's other phones, not the staff.
+  const { c: owner2 } = await login(reg.phone, OWNER_PW, true);
+  assert.equal((await owner('POST', '/api/password', { current: OWNER_PW, next: 'brand-new-pass-5' })).status, 200);
+  assert.equal((await owner2('GET', '/api/me')).status, 401);
+  assert.equal((await ravi('GET', '/api/me')).status, 200);
+  assert.equal((await owner('POST', '/api/password', { current: 'brand-new-pass-5', next: OWNER_PW })).status, 200);
+  assert.equal((await ravi('GET', '/api/me')).status, 200);
+});
+
+test('removing a staff member logs them out at once, with their alerts, and frees their number', async () => {
+  const id = (await owner('GET', '/api/staff')).data[0].id;
+  const { c: ravi } = await login('9000000001', 'idli-sambar-88');
+  const sub = { endpoint: 'https://fcm.googleapis.com/fcm/send/ravi-phone', keys: { p256dh: 'BNcRdreALRFXTkOOUHK1EtK2wtaz5Ry4YfYCA_0QTpQtUbVlUls0VJXg7A8u-Ts1XbjhazAkj7I99e8QcYP7DkM', auth: 'tBHItJI5svbpez7KI4CCXg' } };
+  assert.equal((await ravi('POST', '/api/alerts', sub)).status, 200);
+  assert.equal((await db.get('SELECT COUNT(*)::int AS n FROM push_subs WHERE endpoint=?', sub.endpoint)).n, 1);
+  assert.equal((await ravi('DELETE', `/api/staff/${id}`, {})).status, 403);
+  const r = await owner('DELETE', `/api/staff/${id}`, {});
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.data, []);
+  assert.equal((await ravi('GET', '/api/me')).status, 401);
+  assert.equal((await ravi('GET', '/api/orders')).status, 401);
+  assert.equal((await login('9000000001', 'idli-sambar-88')).r.status, 401);
+  assert.equal((await db.get('SELECT COUNT(*)::int AS n FROM push_subs WHERE endpoint=?', sub.endpoint)).n, 0);
+  assert.equal((await db.get('SELECT COUNT(*)::int AS n FROM sessions WHERE staff_id=?', id)).n, 0);
+  assert.equal((await owner('DELETE', `/api/staff/${id}`, {})).status, 404);      // twice
+  assert.deepEqual(await logs('staff_removed'), ['Ravi']);
+  // The number can be used again, here or for a new shop.
+  assert.equal((await add(owner, { name: 'Ravi', phone: '9000000001', password: 'second-chance-3' })).status, 200);
+  const again = (await owner('GET', '/api/staff')).data;
+  assert.equal(again.length, 1);
+  assert.notEqual(again[0].id, id);
+  assert.equal((await login('9000000001', 'second-chance-3')).r.status, 200);
+});
+
+test('wrong owner passwords are limited, right ones never are', async () => {
+  const s3 = client();
+  assert.equal((await s3('POST', '/api/register', { ...reg, name: 'Third Shop', ownerName: 'Kiran', phone: '9876543212' })).status, 200);
+  const codes = [];
+  for (let i = 0; i < 11; i++) codes.push((await add(s3, { name: 'Guess', phone: '9300000000', ownerPassword: 'wrong-guess-' + i })).status);
+  assert.deepEqual(codes, [...Array(10).fill(403), 429]);
+  assert.equal((await add(s3, { name: 'Guess', phone: '9300000000' })).status, 429);      // even the right one waits
+  assert.equal((await s3('POST', '/api/password', { current: OWNER_PW, next: 'kiran-new-pass-1' })).status, 429);
+  await db.run('DELETE FROM limits');
+  assert.equal((await add(s3, { name: 'Guess', phone: '9300000000' })).status, 200);
+});
+
+test('a shop can have up to 20 staff', async () => {
+  const have = (await owner('GET', '/api/staff')).data.length;
+  for (let i = have; i < 20; i++) assert.equal((await add(owner, { name: 'Helper ' + i, phone: String(9100000000 + i), password: 'kitchen-team-' + i })).status, 200, 'staff ' + i);
+  const r = await add(owner, { name: 'One Too Many', phone: '9199999999', password: 'kitchen-team-x' });
+  assert.equal(r.status, 409);
+  assert.match(r.data.error, /up to 20/);
+  for (const m of (await owner('GET', '/api/staff')).data.filter(x => x.name.startsWith('Helper'))) assert.equal((await owner('DELETE', `/api/staff/${m.id}`, {})).status, 200);
+});
+
+test('the owner hides parts of the screen; only known parts, and only the owner', async () => {
+  assert.deepEqual((await owner('GET', '/api/me')).data.shop.hide, []);
+  let r = await owner('PUT', '/api/shop/hide', { hide: ['razorpay', 'kitchen', 'razorpay'] });
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.data.hide, ['razorpay', 'kitchen']);
+  assert.deepEqual((await owner('GET', '/api/me')).data.shop.hide, ['razorpay', 'kitchen']);
+  for (const bad of [undefined, 'razorpay', ['menu'], ['razorpay', 'nope'], [1], [['razorpay']], Array(9).fill('gst'), null, {}])
+    assert.equal((await owner('PUT', '/api/shop/hide', { hide: bad })).status, 400, JSON.stringify(bad));
+  assert.deepEqual((await owner('GET', '/api/me')).data.shop.hide, ['razorpay', 'kitchen']);
+  // Staff see the same choice, so their order lists match.
+  const { c: ravi } = await login('9000000001', 'second-chance-3');
+  assert.deepEqual((await ravi('GET', '/api/me')).data.shop.hide, ['razorpay', 'kitchen']);
+  assert.equal((await ravi('PUT', '/api/shop/hide', { hide: [] })).status, 403);
+  assert.equal((await guest('PUT', '/api/shop/hide', { hide: [] })).status, 401);
+  // Another shop is unaffected, and hiding changes nothing customers see.
+  assert.deepEqual((await other('GET', '/api/me')).data.shop.hide, []);
+  assert.equal((await guest('GET', '/api/s/' + slug)).status, 200);
+  r = await owner('PUT', '/api/shop/hide', { hide: [] });
+  assert.deepEqual(r.data.hide, []);
+});
+
+test('a staff phone is remembered for its staff member only', async () => {
+  const { c } = await login('9000000001', 'second-chance-3', true);
+  const seen = await db.get("SELECT shop_id, staff_id FROM sessions WHERE kind='device' AND staff_id IS NOT NULL ORDER BY expires DESC LIMIT 1");
+  assert.ok(seen.staff_id);
+  await c('POST', '/api/logout', {});
+  assert.equal((await c('GET', '/api/me')).status, 401);
+  // The owner logging in on the staff's phone counts as a new phone for the owner.
+  assert.equal((await c('POST', '/api/login', { phone: reg.phone, password: OWNER_PW })).status, 200);
+  assert.ok((await logs('logged_in')).at(-1).includes('new phone'));
+  assert.equal((await c('GET', '/api/me')).data.me.role, 'owner');
+});
+
+test('the admin export has staff but never their passwords', async () => {
+  const a = client();
+  assert.equal((await a('POST', '/api/admin/login', { password: 'team-password' })).status, 200);
+  const r = await a('GET', '/api/admin/export');
+  assert.equal(r.status, 200);
+  assert.ok(Array.isArray(r.data.staff) && r.data.staff.length >= 1);
+  assert.ok(r.data.staff.every(m => !('pass' in m)));
+  assert.ok(r.data.shops.every(s => !('pass' in s)));
+});

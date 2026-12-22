@@ -4,6 +4,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { keep } from './jar.js';
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'billit-'));
 Object.assign(process.env, { DATA_DIR: dir, ADMIN_PASSWORD: 'team-password', BASE_URL: '', TRUST_PROXY: '' });
@@ -15,8 +16,7 @@ function client() {
   let cookie = '';
   return async (method, url, body) => {
     const r = await fetch(base + url, { method, headers: { 'Content-Type': 'application/json', cookie }, body: body && JSON.stringify(body) });
-    const set = r.headers.get('set-cookie');
-    if (set) cookie = set.split(';')[0];
+    cookie = keep(cookie, r);
     const text = await r.text();
     return { status: r.status, data: r.headers.get('content-type')?.includes('json') ? JSON.parse(text) : text };
   };
