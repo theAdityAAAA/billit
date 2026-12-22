@@ -180,6 +180,8 @@ async function owner(ctx) {
   return s.who === 'owner' ? s : fail(403, ONLY_OWNER);
 }
 const by = s => (s.who === 'staff' ? ` · by ${s.staff_name}` : '');      // for the activity log
+const rupees = p => `₹${(Number(p) / 100).toLocaleString('en-IN')}`;
+const UNDO = 10 * MIN, UNDO_LATE = 'Only the shop owner can undo a sale after 10 minutes.';
 async function admin(ctx) {
   const t = cookie(ctx.req, 'billit_admin');
   const s = t && await get(`SELECT hash FROM sessions WHERE hash=? AND kind='admin' AND expires>?`, sha(t), Date.now());
@@ -464,6 +466,9 @@ async function placeOrder(ctx, shop) {
         const open = await get(`SELECT COUNT(*) AS n FROM orders WHERE shop_id=? AND device=? AND status='new' AND pay_method<>'later' AND client_key<>?`, shop.id, device, clientKey);
         if (open.n >= 3) fail(429, 'You already have 3 unpaid orders. Please pay or cancel one first.');
       }
+      // Orders waiting for staff come from phones nobody has checked yet. A flood of fake ones stops here, not on the shop's screen.
+      if (!staff && later && (await get("SELECT COUNT(*)::int AS n FROM orders WHERE shop_id=? AND status='new' AND pay_method='later' AND created_at>?", shop.id, now - 2 * HOUR)).n >= 30)
+        fail(429, 'Many orders are waiting for the shop. Please ask a staff member.');
       // Pay later: join the table's open bill, or the bill this phone is adding to, or start one.
       let bill = null;
       if (later) {
@@ -815,13 +820,15 @@ on('POST', '/api/bills/:pid/reopen', async ctx => {
   const { s, bill } = await myBill(ctx), now = Date.now();
   if (bill.status === 'open') return OK;
   if (bill.updated_at < now - 12 * HOUR) fail(409, 'This bill is too old to open again.');
+  if (s.who === 'staff' && bill.status === 'paid' && !(bill.paid_at > now - UNDO)) fail(403, UNDO_LATE);
+  const paid = bill.status === 'paid' && (await get("SELECT COALESCE(SUM(total),0)::bigint AS t FROM orders WHERE bill_id=? AND status='paid'", bill.id)).t;
   try {
     await tx(async () => {
       await run("UPDATE orders SET status='open', paid_at=NULL, pay_method='later', updated_at=? WHERE bill_id=? AND status IN ('paid','cancelled') AND updated_at>=?", now, bill.id, bill.updated_at);
       await run("UPDATE bills SET status='open', paid_at=NULL, pay_method='', updated_at=? WHERE id=?", now, bill.id);
     });
   } catch (e) { throw isDuplicate(e) ? new Fail(409, `Table ${bill.table_no} already has a new bill.`) : e; }
-  if (bill.status === 'cancelled') await log(s.who, s.id, 'bill_reopened', (bill.table_no ? `Table ${bill.table_no}` : bill.name) + by(s));
+  await log(s.who, s.id, 'bill_reopened', (bill.table_no ? `Table ${bill.table_no}` : bill.name) + (bill.status === 'paid' ? `, was paid ${rupees(paid)}` : '') + by(s));
   return OK;
 });
 
@@ -865,6 +872,12 @@ on('DELETE', '/api/staff/:id', async ctx => {
   });
   await log('owner', s.id, 'staff_removed', m.name);
   return staffOf(s.id);
+});
+
+// What has happened in the shop: logins, password and UPI changes, staff changes, and sales taken off the books.
+on('GET', '/api/activity', async ctx => {
+  const s = await owner(ctx);
+  return (await all('SELECT at, actor, action, detail FROM log WHERE shop_id=? ORDER BY id DESC LIMIT 100', s.id)).map(r => ({ at: Number(r.at), actor: r.actor, action: r.action, detail: r.detail }));
 });
 
 // ---------- the shop's Billit plan ----------
@@ -1034,6 +1047,8 @@ on('POST', '/api/orders/:pid/status', async ctx => {
   if (o.shop_id !== s.id) fail(404, 'Order not found');
   if (s.who === 'staff' && (to === 'refunded' || from === 'refunded')) fail(403, 'Only the shop owner can mark refunds.');
   if (o.status !== from) fail(409, clash);
+  // Undoing a sale takes money off the books, so staff can do it only just after, to fix a wrong tap.
+  if (s.who === 'staff' && from === 'paid' && to === 'new' && !(o.paid_at > Date.now() - UNDO)) fail(403, UNDO_LATE);
   if (!NEXT[from]?.includes(to)) fail(400, 'That change is not allowed');
   // Pay-later orders are accepted into their bill, and are paid when the whole bill is.
   const onBill = o.pay_method === 'later';
@@ -1049,6 +1064,9 @@ on('POST', '/api/orders/:pid/status', async ctx => {
   if (!done) fail(409, clash);
   if (to === 'open') await run('UPDATE bills SET accepted=1, updated_at=? WHERE id=?', now, o.bill_id);
   if (to === 'refunded') await log('owner', s.id, 'refunded', `#${o.token}`);
+  // Taking food or a sale off the books is shown to the owner, with who did it.
+  if (from === 'paid' && to === 'new') await log(s.who, s.id, 'sale_undone', `#${o.token}, ${rupees(o.total)}${by(s)}`);
+  if (from === 'open' && to === 'cancelled') await log(s.who, s.id, 'removed_from_bill', `#${o.token}, ${rupees(o.total)}${o.table_no ? `, Table ${o.table_no}` : ''}${by(s)}`);
   return OK;
 });
 // "+5 min" moves the time on, "Ready now" ends it, and a finished order can be brought back for a few more minutes.

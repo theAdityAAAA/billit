@@ -276,3 +276,8 @@ div.mbtn { display: flex; align-items: center; }
 .brandbar .who { display: flex; flex-direction: column; align-items: flex-end; text-align: right; min-width: 0; }
 .brandbar .who b { overflow-wrap: anywhere; }
 .brandbar .who small { font-size: .85rem; opacity: .92; }
+/* the owner's activity list */
+#activity summary { cursor: pointer; min-height: 44px; display: flex; align-items: center; }
+.acts { list-style: none; margin: 0; padding: 0; }
+.acts li { display: grid; grid-template-columns: minmax(90px, auto) 1fr; gap: 4px 12px; padding: 8px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+@media (max-width: 499px) { .acts li { grid-template-columns: 1fr; } }

@@ -581,6 +581,27 @@ function staffPassword(m) {
   d.showModal();
 }
 
+// Everything that matters for safety, so the owner notices a stranger logging in or a sale taken off the books.
+const DID = {
+  registered: 'Shop registered', logged_in: 'Logged in', password_changed: 'Password changed', password_reset: 'Password reset by the Billit team',
+  upi_changed: 'UPI ID changed', phone_changed: 'Mobile number changed', gateway_connected: 'Razorpay connected', gateway_removed: 'Razorpay disconnected',
+  refunded: 'Order refunded', plan_paid: 'Billit plan paid', plan_extended: 'Months added by the Billit team', blocked: 'Shop blocked', unblocked: 'Shop unblocked',
+  staff_added: 'Staff added', staff_removed: 'Staff removed', staff_password_reset: 'New password for staff', bill_cancelled: 'Bill cancelled',
+  bill_reopened: 'Bill opened again', sale_undone: 'Sale undone', removed_from_bill: 'Removed from a bill',
+};
+const WATCH = ['upi_changed', 'phone_changed', 'password_reset', 'sale_undone', 'removed_from_bill', 'bill_cancelled', 'gateway_removed'];
+const activityCard = () => `<details class="card" id="activity"><summary><h2 style="display:inline">Recent activity</h2></summary>
+  <p class="soft">Logins, password and UPI changes, staff changes, and sales taken off the books. If you see something you did not do, change your password at once.</p><div id="actlist"><p class="soft">Loading…</p></div></details>`;
+async function loadActivity() {
+  const box = $('#actlist');
+  try {
+    const rows = await api('GET', '/api/activity');
+    if (!box.isConnected) return;
+    box.innerHTML = rows.length ? `<ul class="acts">${rows.map(r => `<li><span class="soft num">${when(r.at)}</span><span><b class="${WATCH.includes(r.action) || /new phone/.test(r.detail) ? 'tag warn' : ''}">${esc(DID[r.action] || r.action)}</b> ${esc(r.detail)}</span></li>`).join('')}</ul>`
+      : '<p class="soft">Nothing yet.</p>';
+  } catch (e) { if (box.isConnected) box.innerHTML = `<p class="error">${esc(e.message)}</p>`; }
+}
+
 // A staff member's own page: alerts on their phone, their password, and logging out.
 function drawAccount() {
   $('#main').innerHTML = `<div class="stack"><div class="card stack"><h2>${esc(me.name)}</h2><p>Staff at <b>${esc(shop.name)}</b>. You can accept orders, run bills, add counter orders and mark items sold out. For anything else, ask the shop owner.</p></div>
@@ -616,6 +637,7 @@ function drawShop() {
     ${alertCard()}
     ${hid('staff') ? '' : staffCard()}
     ${hid('razorpay') ? '' : gatewayCard(s)}
+    ${activityCard()}
     <form id="pw" class="card stack"><h2>Change password</h2><label>Current password<input type="password" name="current" required autocomplete="current-password"></label>
       <label>New password<input type="password" name="next" required minlength="8" autocomplete="new-password"></label><p class="error" role="alert" hidden></p><button class="primary">Change password</button></form>
     <button data-act="logout">Log out</button></div>`;
@@ -646,6 +668,7 @@ function drawShop() {
   f.upiId.oninput = () => { $('#confirm').hidden = f.upiId.value.trim() === s.upiId; };
   f.kind.onchange = f.payMode.onchange = f.tables.oninput = () => { $('#tabletip').hidden = !needTables(f.kind.value, f.payMode.value, Number(f.tables.value)); };
   submit(f, async () => { await api('PUT', '/api/shop', { ...Object.fromEntries(new FormData(f)), prepMin: Number(f.prepMin.value), tables: Number(f.tables.value), gstRate: Number(f.gstRate.value) }); await reload(); if (tab === 'shop') drawShop(); toast('Saved'); });
+  $('#activity').ontoggle = e => { if (e.target.open) loadActivity(); };
   if ($('#gateway')) submit($('#gateway'), async g => {
     const on = !!shop.gateway;
     if (on && !confirm('Disconnect Razorpay? Customers will pay your UPI ID directly, and you will check each payment yourself.')) return;

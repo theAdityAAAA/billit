@@ -264,6 +264,56 @@ test('a staff phone is remembered for its staff member only', async () => {
   assert.equal((await c('GET', '/api/me')).data.me.role, 'owner');
 });
 
+test('staff can undo a sale only just after, and the owner sees every sale taken off the books', async () => {
+  const { c: ravi } = await login('9000000001', 'second-chance-3');
+  const sell = async key => (await ravi('POST', `/api/s/${slug}/orders`, { staff: true, clientKey: key, name: 'Walk-in', items: [{ id: dal, variant: '', qty: 1 }], expectedTotal: 18000, payMethod: 'cash' })).data;
+  // A wrong tap, fixed at once: allowed, and shown to the owner.
+  const a = await sell('u1');
+  assert.equal((await ravi('POST', `/api/orders/${a.pid}/status`, { from: 'paid', to: 'new' })).status, 200);
+  // Later, to hide the cash: refused. The owner can still do it.
+  const b = await sell('u2');
+  await db.run('UPDATE orders SET paid_at=? WHERE pid=?', Date.now() - 11 * 60_000, b.pid);
+  const late = await ravi('POST', `/api/orders/${b.pid}/status`, { from: 'paid', to: 'new' });
+  assert.equal(late.status, 403);
+  assert.match(late.data.error, /10 minutes/);
+  assert.equal((await owner('POST', `/api/orders/${b.pid}/status`, { from: 'paid', to: 'new' })).status, 200);
+  // A table bill paid in cash, then opened again to cancel it: same rule.
+  const t = (await order({ table: 7, clientKey: 'tb1', device: 'tbd' })).data;
+  assert.equal((await ravi('POST', `/api/orders/${t.pid}/status`, { from: 'new', to: 'open' })).status, 200);
+  assert.equal((await ravi('POST', `/api/bills/${t.bill}/close`, { method: 'cash' })).status, 200);
+  await db.run('UPDATE bills SET paid_at=? WHERE pid=?', Date.now() - 11 * 60_000, t.bill);
+  assert.equal((await ravi('POST', `/api/bills/${t.bill}/reopen`, {})).status, 403);
+  assert.equal((await owner('POST', `/api/bills/${t.bill}/reopen`, {})).status, 200);
+  // Food taken off an open bill is shown too.
+  assert.equal((await ravi('POST', `/api/orders/${t.pid}/status`, { from: 'open', to: 'cancelled' })).status, 200);
+  const acts = (await owner('GET', '/api/activity')).data;
+  const has = (action, re) => acts.some(x => x.action === action && re.test(x.detail));
+  assert.ok(has('sale_undone', new RegExp(`^#${a.token}, ₹180 · by Ravi$`)), 'staff undo shown');
+  assert.ok(has('sale_undone', new RegExp(`^#${b.token}, ₹180$`)), 'owner undo shown');
+  assert.ok(has('bill_reopened', /^Table 7, was paid ₹180$/));
+  assert.ok(has('removed_from_bill', /Table 7 · by Ravi$/));
+  assert.ok(has('logged_in', /^Ravi /) && has('staff_added', /^Ravi$/));
+  assert.ok(acts.every((x, i) => i === 0 || acts[i - 1].at >= x.at), 'newest first');
+  // Only this shop's owner sees it.
+  assert.equal((await ravi('GET', '/api/activity')).status, 403);
+  assert.equal((await guest('GET', '/api/activity')).status, 401);
+  assert.ok(!(await other('GET', '/api/activity')).data.some(x => /Ravi/.test(x.detail)));
+});
+
+test('a flood of fake table orders stops at 30 waiting, and staff orders still go through', async () => {
+  const flood = await owner('PUT', '/api/shop', { name: reg.name, opens: '00:00', closes: '23:59', upiId: reg.upiId, payMode: 'later', tables: 10, gstMode: 'none', gstRate: 5 });
+  assert.equal(flood.status, 200);
+  const waiting = (await db.get("SELECT COUNT(*)::int AS n FROM orders o JOIN shops s ON s.id=o.shop_id WHERE s.slug=? AND o.status='new' AND o.pay_method='later'", slug)).n;
+  const codes = [];
+  for (let i = waiting; i < 31; i++) codes.push((await order({ table: undefined, clientKey: 'f' + i, device: 'flood' + i })).status);
+  assert.deepEqual(codes.slice(0, -1).filter(c => c !== 200), []);
+  assert.equal(codes.at(-1), 429);
+  const { c: ravi } = await login('9000000001', 'second-chance-3');
+  assert.equal((await ravi('POST', `/api/s/${slug}/orders`, { staff: true, clientKey: 'after-flood', name: 'Walk-in', items: [{ id: dal, variant: '', qty: 1 }], expectedTotal: 18000, payMethod: 'cash' })).status, 200);
+  await db.run("UPDATE orders SET status='cancelled' WHERE status='new' AND pay_method='later'");
+  assert.equal((await order({ table: undefined, clientKey: 'after', device: 'after' })).status, 200);
+});
+
 test('the admin export has staff but never their passwords', async () => {
   const a = client();
   assert.equal((await a('POST', '/api/admin/login', { password: 'team-password' })).status, 200);

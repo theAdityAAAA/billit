@@ -109,6 +109,8 @@ ALTER TABLE staff ENABLE ROW LEVEL SECURITY;
 ALTER TABLE sessions ADD COLUMN IF NOT EXISTS staff_id INTEGER;
 CREATE INDEX IF NOT EXISTS sessions_staff ON sessions(staff_id) WHERE staff_id IS NOT NULL;
 ALTER TABLE shops ADD COLUMN IF NOT EXISTS hide TEXT NOT NULL DEFAULT ''`;
+// Owners read their own shop's activity.
+const ACTIVITY = `CREATE INDEX IF NOT EXISTS log_shop ON log(shop_id, id) WHERE shop_id IS NOT NULL`;
 const TABLES = ['shops', 'items', 'orders', 'counters', 'sessions', 'limits', 'reports', 'log', 'photos'];
 
 async function connect() {
@@ -169,7 +171,7 @@ async function open() {
     EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='orders' AND column_name='ready_at') AS timers,
     to_regclass('bills') AS bills,
     EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='shops' AND column_name='logo') AS looks,
-    to_regclass('staff') AS staff`);
+    to_regclass('staff') AS staff, to_regclass('log_shop') AS activity`);
   if (!rows[0].ok) {
     await conn.tx(async c => {
       await c.query('SELECT pg_advisory_xact_lock(7240115)');      // two servers starting at once must not both create tables
@@ -178,7 +180,7 @@ async function open() {
       for (const t of TABLES) await c.query(`ALTER TABLE ${t} ENABLE ROW LEVEL SECURITY`);
     });
   }
-  for (const [done, changes] of [[rows[0].payments, PAYMENTS], [rows[0].plans, PLANS], [rows[0].alerts, ALERTS], [rows[0].timers, TIMERS], [rows[0].bills, BILLS], [rows[0].looks, LOOKS], [rows[0].staff, STAFF]]) {
+  for (const [done, changes] of [[rows[0].payments, PAYMENTS], [rows[0].plans, PLANS], [rows[0].alerts, ALERTS], [rows[0].timers, TIMERS], [rows[0].bills, BILLS], [rows[0].looks, LOOKS], [rows[0].staff, STAFF], [rows[0].activity, ACTIVITY]]) {
     if (done) continue;
     await conn.tx(async c => {
       await c.query('SELECT pg_advisory_xact_lock(7240115)');
