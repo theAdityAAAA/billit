@@ -6,7 +6,7 @@ const KEY = 'billit-printer';
 export const printer = () => {
   let saved = {};
   try { saved = JSON.parse(localStorage.getItem(KEY)) || {}; } catch {}
-  return { width: [58, 80, 210].includes(saved.width) ? saved.width : 80, auto: saved.auto === true, kitchen: saved.kitchen === true };
+  return { width: [58, 80, 210].includes(saved.width) ? saved.width : 80, auto: saved.auto === true, kitchen: saved.kitchen === true, counter: saved.counter === true };
 };
 export const setPrinter = change => localStorage.setItem(KEY, JSON.stringify({ ...printer(), ...change }));
 
@@ -121,8 +121,8 @@ export function printOrder(o, shop) {
 // Kitchen tickets: what to cook, big and clear, with no prices. Only the lines that go to the kitchen. Several new orders
 // print together, one after the other, with a line to tear along between them.
 const ticketTime = ms => new Date(ms).toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: 'numeric', minute: '2-digit' });
-const ticket = ({ order: o, lines }, again, shop) => `<div class="kt">
-    <p class="kt-head">KITCHEN${again ? ' · REPRINT' : ''}</p>
+const ticket = ({ order: o, lines, kind = 'kitchen' }, again, shop) => `<div class="kt">
+    <p class="kt-head">${kind === 'counter' ? 'COUNTER' : 'KITCHEN'}${again ? ' · REPRINT' : ''}</p>
     <p class="kt-where">${o.table ? `TABLE ${esc(tableName(shop, o.table))}` : o.payMethod === 'later' ? esc(o.name).toUpperCase() : 'PARCEL'}</p>
     <p>#${esc(o.token)} · ${esc(o.name)} · ${ticketTime(Date.now())}</p>${o.pickupAt ? `<p><b>For ${ticketTime(o.pickupAt)}</b></p>` : ''}
     <hr><table>${lines.map(l => `<tr><td class="kt-qty">${l.qty} ×</td><td><b>${esc(l.name)}</b>${l.variant ? `<br>${esc(l.variant)}` : ''}${l.note ? `<br><i>“${esc(l.note)}”</i>` : ''}</td></tr>`).join('')}</table>

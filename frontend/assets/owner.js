@@ -196,7 +196,7 @@ function orderCard(o) {
     ${timing && !advance ? `<div class="timer"><span class="soft">Ready in</span><b class="num" data-until="${o.readyAt}">${mmss(left(o.readyAt))}</b></div>
       <div class="row"><button class="grow" data-time="${o.pid}" data-minutes="5">+5 min</button><button class="primary grow" data-time="${o.pid}" data-done="1">Ready now</button></div>` : ''}
     ${['paid', 'open'].includes(o.status) && !timing ? `<div class="row"><button class="plain" data-time="${o.pid}" data-minutes="5">Bring back for 5 min</button></div>` : ''}
-    ${['paid', 'open'].includes(o.status) && forKitchen(o).length ? `<div class="row"><button class="plain" data-kot="${o.pid}">Kitchen ticket</button></div>` : ''}
+    ${['paid', 'open'].includes(o.status) && (forKitchen(o).length || (forCounter(o).length && shop.kitchenSkip.length)) ? `<div class="row">${forKitchen(o).length ? `<button class="plain" data-kot="${o.pid}">Kitchen ticket</button>` : ''}${forCounter(o).length && shop.kitchenSkip.length ? `<button class="plain" data-kot="${o.pid}" data-kind="counter">Counter ticket</button>` : ''}</div>` : ''}
     ${o.status === 'open' && view !== 'kitchen' ? `<div class="row"><button class="plain danger" data-pid="${o.pid}" data-from="open" data-to="cancelled">Remove from bill</button></div>` : ''}
     <div class="row" style="margin-top:10px">${actions.map(([to, label, cls]) => `<button class="${cls} grow" data-pid="${o.pid}" data-from="${o.status}" data-to="${to}">${label}</button>`).join('')}</div>
     ${printable && view !== 'kitchen' ? `<div class="row"><button class="plain" data-printorder="${o.pid}">Print bill</button>${canRefund ? `<button class="plain danger" data-pid="${o.pid}" data-from="${o.status}" data-to="refunded">Refunded</button>` : ''}</div>` : ''}
@@ -641,22 +641,31 @@ async function printBillOf(pid) {
 }
 // What the kitchen makes: every line except categories the owner keeps out of the kitchen, like drinks and desserts.
 const forKitchen = o => o.lines.filter(l => !shop.kitchenSkip.includes(l.category));
+// What the counter hands out itself: the rest, like drinks and desserts. They print on the counter's printer.
+const forCounter = o => o.lines.filter(l => shop.kitchenSkip.includes(l.category));
+const LINES = { kitchen: forKitchen, counter: forCounter };
 // On the phone or computer by the kitchen printer, a ticket prints for each order as soon as it is being made:
 // paid, accepted onto a table's bill, or entered at the counter. Each order prints once on this device.
-const KOT = 'billit-kot-printed';
-const printedKot = () => { try { return JSON.parse(localStorage.getItem(KOT)) || {}; } catch { return {}; } };
-function markKot(pids) {
-  const now = Date.now(), seen = Object.fromEntries(Object.entries(printedKot()).filter(([, t]) => t > now - 2 * 86400e3));
+const KOT = { kitchen: 'billit-kot-printed', counter: 'billit-cot-printed' };
+const printedKot = (kind = 'kitchen') => { try { return JSON.parse(localStorage.getItem(KOT[kind])) || {}; } catch { return {}; } };
+function markKot(pids, kind = 'kitchen') {
+  const now = Date.now(), seen = Object.fromEntries(Object.entries(printedKot(kind)).filter(([, t]) => t > now - 2 * 86400e3));
   for (const pid of pids) seen[pid] = now;
-  localStorage.setItem(KOT, JSON.stringify(seen));
+  localStorage.setItem(KOT[kind], JSON.stringify(seen));
 }
 const cooking = () => (orders?.active || []).filter(o => ['paid', 'open'].includes(o.status) && !(o.pickupAt >= orders.tomorrow));
+// The kitchen's device prints the kitchen food; the counter's device prints the drinks and desserts. One device can do both.
 function kitchenTickets() {
-  if (!printer().kitchen || !orders) return;
-  const seen = printedKot(), fresh = cooking().filter(o => !seen[o.pid] && (o.pickupAt || o.createdAt > Date.now() + skew - 6 * 3600e3));
-  if (!fresh.length) return;
-  markKot(fresh.map(o => o.pid));      // before printing, so the next refresh can't print them twice
-  printKitchen(fresh.map(o => ({ order: o, lines: forKitchen(o) })).filter(t => t.lines.length), false, shop);
+  const p = printer();
+  if (!orders || !(p.kitchen || p.counter)) return;
+  const tickets = [];
+  for (const kind of ['kitchen', 'counter']) {
+    if (!p[kind]) continue;
+    const seen = printedKot(kind), fresh = cooking().filter(o => !seen[o.pid] && (o.pickupAt || o.createdAt > Date.now() + skew - 6 * 3600e3));
+    markKot(fresh.map(o => o.pid), kind);      // before printing, so the next refresh can't print them twice
+    tickets.push(...fresh.map(o => ({ order: o, lines: LINES[kind](o), kind })).filter(t => t.lines.length));
+  }
+  if (tickets.length) printKitchen(tickets, false, shop);
 }
 
 // Set on each phone or computer, since only the one at the counter has the printer.
@@ -664,7 +673,8 @@ const printerCard = () => { const p = printer(); return `<div class="card stack"
   <p class="soft">Print bills on a receipt printer connected to this phone or computer. Choose the printer once in the print window, and the browser remembers it.</p></div>
   <label>Paper width<select data-printer="width"><option value="80" ${p.width === 80 ? 'selected' : ''}>80 mm (3 inch), most counter printers</option><option value="58" ${p.width === 58 ? 'selected' : ''}>58 mm (2 inch), small and Bluetooth printers</option><option value="210" ${p.width === 210 ? 'selected' : ''}>A4, an ordinary office printer</option></select></label>
   <label class="toggle"><span><b>Print the bill when it is paid</b><small>Only on this phone or computer</small></span><input type="checkbox" role="switch" data-printer="auto" ${p.auto ? 'checked' : ''}></label>
-  <label class="toggle"><span><b>Print kitchen tickets for new orders</b><small>Turn on only on the phone or computer by the kitchen printer</small></span><input type="checkbox" role="switch" data-printer="kitchen" ${p.kitchen ? 'checked' : ''}></label>
+  <label class="toggle"><span><b>Print kitchen tickets for new orders</b><small>The kitchen's food, as soon as an order is accepted. Turn on on the device with the kitchen printer</small></span><input type="checkbox" role="switch" data-printer="kitchen" ${p.kitchen ? 'checked' : ''}></label>
+  <label class="toggle"><span><b>Print counter tickets for new orders</b><small>Only the items kept out of the kitchen, like drinks and desserts. Turn on on the device with the counter printer</small></span><input type="checkbox" role="switch" data-printer="counter" ${p.counter ? 'checked' : ''}></label>
   <p class="soft">To print without pressing Print each time, use Chrome on a computer started with kiosk printing. Ask the Billit team to set it up.</p>
   <button data-act="testprint">Print a test bill</button>
   <details><summary>How to connect a printer</summary><ul class="soft">
@@ -887,7 +897,8 @@ document.addEventListener('click', async e => {
     else if (d.act === 'testprint') printTest(shop);
     else if (d.kot) {
       const o = orders?.active.find(x => x.pid === d.kot);
-      if (o) { markKot([o.pid]); printKitchen([{ order: o, lines: forKitchen(o) }], true, shop); }
+      const kind = d.kind === 'counter' ? 'counter' : 'kitchen';
+      if (o) { markKot([o.pid], kind); printKitchen([{ order: o, lines: LINES[kind](o), kind }], true, shop); }
     }
     else if (d.act === 'closeadd') { $('#addstaff').reset(); $('.error', $('#addstaff')).hidden = true; $('#addbox').open = false; }
     else if (d.staffpw) { const m = staffList.find(x => x.id === Number(d.staffpw)); if (m) staffPassword(m); }
@@ -928,11 +939,11 @@ async function savePart(box) {
 document.addEventListener('change', async e => {
   if (e.target.dataset.part) { savePart(e.target); return; }
   const set = e.target.dataset.printer;
-  if (set === 'kitchen') {
+  if (set === 'kitchen' || set === 'counter') {
     // Starting now: orders already being made are not printed again.
-    if (e.target.checked) markKot(cooking().map(o => o.pid));
-    setPrinter({ kitchen: e.target.checked });
-    toast(e.target.checked ? 'New orders will print kitchen tickets on this device' : 'Kitchen tickets are off on this device');
+    if (e.target.checked) markKot(cooking().map(o => o.pid), set);
+    setPrinter({ [set]: e.target.checked });
+    toast(e.target.checked ? `New orders will print ${set} tickets on this device` : `${set === 'kitchen' ? 'Kitchen' : 'Counter'} tickets are off on this device`);
     return;
   }
   if (set) { setPrinter(set === 'width' ? { width: Number(e.target.value) } : { auto: e.target.checked }); toast('Saved on this device'); return; }
