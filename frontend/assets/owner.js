@@ -643,7 +643,7 @@ const printerCard = () => { const p = printer(); return `<div class="card stack"
   <p class="soft">To print without pressing Print each time, use Chrome on a computer started with kiosk printing. Ask the Billit team to set it up.</p>
   <button data-act="testprint">Print a test bill</button>
   <details><summary>How to connect a printer</summary><ul class="soft">
-    <li><b>Computer:</b> connect the printer by USB or Wi-Fi and install its driver. In the print window, choose the printer, then under More settings: Paper size <b>80 x 297 mm</b> (or 58 x 297 mm for a 58 mm roll), not one marked [Margin]; Margins <b>None</b>; Scale <b>Default</b>. The bill prints at the top of the paper and the printer stops after the last line. Chrome remembers these for next time.</li>
+    <li><b>Computer:</b> connect the printer by USB or Wi-Fi and install its driver. In the print window, choose the printer, then under More settings: Paper size: the printer's <b>roll</b> size, the longest one for your roll's width, such as <b>80 x 3275 mm</b> (not one marked [Margin]); Margins <b>None</b>; Scale <b>Default</b>. The preview shows a long strip, but the printer prints only the bill and cuts after it. Chrome remembers these for next time.</li>
     <li><b>Android phone or tablet:</b> pair the Bluetooth printer, and install a print service app for it from the Play Store, such as the printer maker's app or RawBT. It then appears in the print window.</li>
     <li>Print a test bill. If it comes out too wide or too narrow, change the paper width here.</li></ul></details></div>`; };
 
