@@ -8,6 +8,7 @@ import { readMenu, ReaderError } from './menu-reader.js';
 import * as gateway from './gateway.js';
 import * as plan from './plan.js';
 import * as push from './push.js';
+import { DEMO, isDemo, isDemoPhone, demoMay, demoShop } from './demo.js';
 
 const FRONTEND = path.join(import.meta.dirname, '..', 'frontend');
 const MIN = 60_000, HOUR = 60 * MIN, DAY = 24 * HOUR;
@@ -136,8 +137,8 @@ function setCookie(ctx, kind, value, ttl) {
 }
 const OWNER_LOGIN = 60 * DAY;
 // Staff use the same cookie as the owner. Their login row says which staff member it is.
-async function startSession(ctx, kind, shopId, staffId = null) {
-  const t = rand(32), ttl = kind === 'admin' ? 12 * HOUR : OWNER_LOGIN;
+async function startSession(ctx, kind, shopId, staffId = null, ttl = kind === 'admin' ? 12 * HOUR : OWNER_LOGIN) {
+  const t = rand(32);
   await run('INSERT INTO sessions (hash,kind,shop_id,expires,staff_id) VALUES (?,?,?,?,?)', sha(t), kind, shopId, Date.now() + ttl, staffId);
   setCookie(ctx, kind === 'admin' ? 'admin' : 'owner', t, ttl);
 }
@@ -172,7 +173,9 @@ async function member(ctx) {
   const s = t && await get(`SELECT shops.*, sessions.kind AS who, staff.id AS staff_id, staff.name AS staff_name FROM sessions JOIN shops ON shops.id=sessions.shop_id
     LEFT JOIN staff ON staff.id=sessions.staff_id AND staff.shop_id=sessions.shop_id
     WHERE sessions.hash=? AND sessions.expires>? AND (sessions.kind='owner' OR (sessions.kind='staff' AND staff.id IS NOT NULL))`, sha(t), Date.now());
-  return s || fail(401, 'Please log in');
+  if (!s) fail(401, 'Please log in');
+  if (isDemo(s) && !demoMay(ctx.req.method, ctx.url.pathname)) fail(403, 'This is turned off in the demo. Register your own shop to try it.');
+  return s;
 }
 const ONLY_OWNER = 'Only the shop owner can do this.';
 async function owner(ctx) {
@@ -220,7 +223,7 @@ const ownerShop = s => ({
   name: s.name, ownerName: s.owner_name, phone: s.phone, slug: s.slug, address: s.address, upiId: s.upi_id, upiName: s.upi_name,
   gstin: s.gstin, fssai: s.fssai, opens: s.opens, closes: s.closes, paused: !!s.paused, blocked: !!s.blocked, kind: s.shop_type, prepMin: s.prep_min,
   payMode: s.pay_mode, tables: s.table_count, tableNames: namesOf(s), gstMode: s.gst_mode, gstRate: s.gst_rate, selfPay: selfPayOf(s), extras: !!s.extras, look: s.look, logo: logoOf(s),
-  gateway: s.gateway_key ? { key: s.gateway_key, test: isTest(s), error: !!s.gateway_error } : null, hide: hideOf(s), kitchenSkip: skipOf(s),
+  gateway: s.gateway_key ? { key: s.gateway_key, test: isTest(s), error: !!s.gateway_error } : null, hide: hideOf(s), kitchenSkip: skipOf(s), demo: isDemo(s),
 });
 // Tables keep their number inside Billit (1, 2, 3…); a shop can give them names like G1 or U3, shown wherever a table is.
 // Table names, own payments and kitchen/counter tickets are extras the Billit team turns on per shop. Off, they act as if unset.
@@ -247,7 +250,7 @@ const orderOut = o => ({
   createdAt: o.created_at, updatedAt: o.updated_at,
 });
 const menuOf = async shopId => (await all('SELECT * FROM items WHERE shop_id=? AND deleted=0 ORDER BY id', shopId)).map(itemOut);
-const shopBySlug = async slug => (await get('SELECT * FROM shops WHERE slug=?', slug)) || fail(404, 'Shop not found');
+const shopBySlug = async slug => (slug === DEMO.slug ? await demoShop() : await get('SELECT * FROM shops WHERE slug=?', slug)) || fail(404, 'Shop not found');
 const shopById = id => get('SELECT * FROM shops WHERE id=?', id);
 
 // Unpaid orders expire, unless the customer says they have paid.
@@ -397,6 +400,10 @@ function readyTime(shop, hours, now) {
 
 async function placeOrder(ctx, shop) {
   const b = ctx.body, now = Date.now(), staff = !!b.staff;
+  if (isDemo(shop)) {      // everyone can see the demo's orders, so nothing a visitor types is kept
+    if (Array.isArray(b.items) && b.items.some(l => l?.custom)) fail(403, 'Your own items are turned off in the demo. Please choose from the menu.');
+    Object.assign(b, { name: 'Guest', phone: '', items: Array.isArray(b.items) ? b.items.map(l => ({ ...l, note: '' })) : b.items });
+  }
   if (staff && (await member(ctx)).id !== shop.id) fail(403, 'Not your shop');
 
   // Same key means a double tap, or a retry after a bad connection: return the first order.
@@ -603,7 +610,15 @@ on('POST', '/api/register', async ctx => {
   await rememberPhone(ctx, id);
   return OK;
 });
+// The public demo. Its login is short and not remembered on the phone, so it never replaces a real shop's.
+async function openDemo(ctx) {
+  await limit('demo:' + clientIp(ctx.req), 30, 15 * MIN);
+  await startSession(ctx, 'owner', (await demoShop()).id, null, 3 * HOUR);
+  return OK;
+}
+on('POST', '/api/demo', openDemo);
 on('POST', '/api/login', async ctx => {
+  if (isDemoPhone(ctx.body.phone)) return ctx.body.password === DEMO.password ? openDemo(ctx) : fail(401, `The demo password is ${DEMO.password}`);
   const phone = phoneOf(ctx.body.phone), ip = clientIp(ctx.req);
   // A number belongs to a shop's owner, or to one of its staff.
   const shop = await get('SELECT id, pass FROM shops WHERE phone=?', phone), staff = shop ? null : await get('SELECT id, shop_id, name, pass FROM staff WHERE phone=?', phone);
@@ -654,8 +669,8 @@ on('POST', '/api/shop/phone', async ctx => {
 on('GET', '/api/me', async ctx => {
   let s = await member(ctx);
   const me = { role: s.who, name: s.who === 'staff' ? s.staff_name : s.owner_name }, staffId = s.staff_id ?? null;
-  await keepLogin(ctx);
-  if (!isKnown(await knownPhone(ctx), s.id, staffId)) await rememberPhone(ctx, s.id, staffId);      // phones logged in before phones were remembered
+  if (!isDemo(s)) await keepLogin(ctx);
+  if (!isDemo(s) && !isKnown(await knownPhone(ctx), s.id, staffId)) await rememberPhone(ctx, s.id, staffId);      // phones logged in before phones were remembered
   const base = origin(ctx.req);
   if (await checkPlan(s.id, 5000)) s = await shopById(s.id);      // someone may have paid and closed the page
   return { me, shop: ownerShop(s), plan: planOf(s), menu: await menuOf(s.id), alertKey: await push.publicKey(), shopUrl: `${base}/s/${s.slug}`, boardUrl: `${base}/board/${s.slug}` };
@@ -831,6 +846,7 @@ on('GET', '/api/b/:pid/upi', async ctx => {
 // The customer says they paid the bill by UPI. Staff still check their UPI app before closing it.
 on('POST', '/api/b/:pid/claim', async ctx => {
   const bill = await billByPid(ctx.params.pid), now = Date.now();
+  if (isDemo(await shopById(bill.shop_id))) return OK;      // nothing to pay in the demo
   await limit(`claim:${bill.shop_id}:${clientIp(ctx.req)}`, 30, 10 * MIN, 'Too many payments from this network. Please show your payment at the counter.');
   const done = await get("UPDATE bills SET claimed_at=COALESCE(claimed_at, ?), utr=?, updated_at=? WHERE id=? AND status='open' RETURNING claimed_at", now, str(ctx.body.utr, 30, 'Reference', false), now, bill.id);
   if (!done) fail(409, 'This bill is already closed.');
@@ -1245,7 +1261,9 @@ on('POST', '/api/o/:pid/check', async ctx => {
 on('POST', '/api/o/:pid/claim', async ctx => {
   const now = Date.now(), utr = str(ctx.body.utr, 30, 'Reference', false);
   const { shop_id } = await orderByPid(ctx.params.pid);
-  if ((await shopById(shop_id)).gateway_key) fail(409, 'Payments at this shop are confirmed automatically. Please reload this page.');
+  const shop = await shopById(shop_id);
+  if (isDemo(shop)) return OK;      // nothing to pay in the demo
+  if (shop.gateway_key) fail(409, 'Payments at this shop are confirmed automatically. Please reload this page.');
   await limit(`claim:${shop_id}:${clientIp(ctx.req)}`, 30, 10 * MIN, 'Too many payments from this network. Please show your payment at the counter.');
   // Only the first "I have paid" rings at the shop. Tapping again can't ring it once staff have seen it.
   const done = await get(`UPDATE orders SET status='new', seen=CASE WHEN claimed_at IS NULL THEN 0 ELSE seen END, claimed_at=COALESCE(claimed_at, ?), utr=?, updated_at=? WHERE pid=? AND status IN ('new','expired') AND created_at>? RETURNING claimed_at`,
@@ -1299,7 +1317,7 @@ on('GET', '/api/admin', async ctx => {
         SUM(total) FILTER (WHERE ${sold} AND paid_at>=?) AS sales, COUNT(*) FILTER (WHERE status='expired' AND created_at>=?) AS unpaid
         FROM orders GROUP BY shop_id) o ON o.shop_id=s.id ORDER BY s.id DESC`, t0, t0, t0),
     all('SELECT r.*, s.name AS shop FROM reports r JOIN shops s ON s.id=r.shop_id ORDER BY resolved, r.id DESC LIMIT 100'),
-    all('SELECT l.*, s.name AS shop FROM log l LEFT JOIN shops s ON s.id=l.shop_id ORDER BY l.id DESC LIMIT 100'),
+    all('SELECT l.*, s.name AS shop FROM log l LEFT JOIN shops s ON s.id=l.shop_id WHERE s.slug IS DISTINCT FROM ? ORDER BY l.id DESC LIMIT 100', DEMO.slug),
     get("SELECT COALESCE(SUM(amount),0)::bigint AS month FROM plan_payments WHERE gateway_payment<>'' AND paid_at>=?", dayStart(istDay(Date.now()).slice(0, 8) + '01')),
   ]);
   return {

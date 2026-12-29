@@ -1,6 +1,28 @@
 # Billit
 
-Customers scan a shop's QR code, order and pay from a web page, then follow their order number. Shop owners manage the menu and the order queue.
+QR ordering and billing for small food shops in India. Customers scan a code on the table, order from their own phone and follow their order. The shop accepts orders, runs table bills, prints them with GST, and sees its sales. There is no app to install.
+
+### Live at **[billit.services](https://billit.services)**
+
+## Try the demo
+
+| | |
+|---|---|
+| **Shop side** | Open [billit.services](https://billit.services) and click **Open the live demo**, or log in with mobile `0000000000` and password `demo1234` |
+| **Customer side** | Open the [demo café's menu](https://billit.services/s/demo-cafe) and place an order |
+
+Open both side by side: order as a customer, then accept the order on the shop side and watch the customer's page change.
+
+The demo is one sample café shared by everyone. Its orders are made up, no money is taken, its settings are locked, and it starts again every 3 hours.
+
+## What it does
+
+- **Customers:** scan, order, add more to the same table's bill, and see when the food is ready.
+- **Shops:** live order screen with alerts, table bills, staff logins, counter orders, sales reports, and bills for 80 mm and 58 mm printers.
+- **Payments:** the shop's own UPI ID, its own Razorpay account, or pay at the counter. Billit never holds the money.
+- **Menus:** type them, paste them, or read them from photos with Claude.
+
+Built with Node.js 24, Postgres, and plain HTML, CSS and JavaScript. It has three runtime dependencies and no build step.
 
 ## Run on this computer
 
@@ -23,7 +45,7 @@ Run the tests with `npm test`.
 |---|---|
 | `frontend/pages` | One HTML file for each page |
 | `frontend/assets` | The browser code, styles and icon. Anyone can download these files, so never put a secret here. |
-| `backend` | The server: `app.js` (all the rules and addresses), `db.js` (database), `menu-reader.js` (menu photos), `gateway.js` (Razorpay), `server.js` (starts it) |
+| `backend` | The server: `app.js` (all the rules and addresses), `db.js` (database), `menu-reader.js` (menu photos), `gateway.js` (Razorpay), `demo.js` (the public demo shop), `server.js` (starts it) |
 | `backend/test`, `backend/scripts` | Tests, and the one-time copy from the old version |
 | `api` | A small file that Vercel needs. It must stay here. |
 | `data` | Private: the local database, admin password and backups. Never upload it. |

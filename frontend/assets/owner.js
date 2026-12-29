@@ -34,9 +34,16 @@ function welcome(mode = 'register') {
       <p class="error" role="alert" hidden></p>
       ${reg ? '<p class="soft">Free for 3 months, then ₹105 a month. By registering you agree to the <a href="/terms">terms</a> and <a href="/privacy">privacy policy</a>.</p>' : ''}
       <button class="primary full">${reg ? 'Create my shop' : 'Log in'}</button></form>
+    <div class="card stack"><div><h2>Just looking?</h2><p class="soft">Try a sample café. Nothing to sign up for.</p></div>
+      <button class="full" id="demo" type="button">Open the live demo</button>
+      <p class="soft center">Or log in with mobile <b>0000000000</b> and password <b>demo1234</b></p></div>
     <p class="center"><button class="plain" id="swap">${reg ? 'I already have a shop. Log in' : 'Register a new shop'}</button></p>
     ${reg ? '' : '<p class="soft center">Forgot your password? Staff can ask their shop owner for a new one. Owners can contact the Billit team.</p>'}</div>`;
   $('#swap').onclick = () => welcome(reg ? 'login' : 'register');
+  $('#demo').onclick = async e => {
+    e.target.disabled = true;
+    try { await api('POST', '/api/demo', {}); tab = 'orders'; await start(); } catch (err) { toast(err.message); e.target.disabled = false; }
+  };
   submit($('form'), async f => {
     await api('POST', `/api/${mode}`, Object.fromEntries(new FormData(f)));
     if (reg) tab = 'menu';
@@ -139,7 +146,8 @@ function drawAlert() {
   const box = $('#alert'), n = fresh().length;
   if (!box) return;
   document.title = n ? `(${n}) new order · Billit` : `${shop.name} · Billit`;
-  const html = (shop.blocked ? '<p class="note warn">Your shop is blocked and cannot take orders. Please contact the Billit team.</p>' : '')
+  const html = (shop.demo ? `<p class="note"><b>This is a demo shop.</b> Everyone shares it, settings are locked, and it starts again every 3 hours. <a href="/s/${esc(shop.slug)}" target="_blank" rel="noopener">Order as a customer</a>, then accept the order here. <button class="plain" data-act="logout">Leave the demo</button></p>` : '')
+    + (shop.blocked ? '<p class="note warn">Your shop is blocked and cannot take orders. Please contact the Billit team.</p>' : '')
     + (plan.locked ? `<p class="note warn"><b>Your shop is locked because your ${plan.free ? 'free months have' : 'Billit plan has'} ended.</b> You can finish the orders you already have. ${boss() ? '<a href="/plan">Pay to open it again</a>' : 'Ask the shop owner to pay.'}</p>`
       : plan.soon && boss() ? `<p class="note warn">Your ${plan.free ? 'free months end' : 'Billit plan ends'} on <b>${planDay()}</b>. <a href="/plan">Pay ${money(plan.price)} a month</a> to keep your shop open.</p>` : '')
     + (n ? `<button class="primary full" data-act="seen">${n} new order${n > 1 ? 's' : ''}. Tap to stop the sound</button>` : '')
@@ -241,7 +249,7 @@ function drawOrders() {
   const views = [['now', `Today (${now.length})`], ...(bills.length || shop.payMode !== 'now' ? [['bills', `Bills (${bills.length})`]] : []), ...(later.length || !hid('advance') ? [['later', `Advance (${later.length})`]] : []),
     ['done', 'Finished'], ...(hid('unpaid') ? [] : [['unpaid', 'Not paid']]), ...(hid('kitchen') ? [] : [['kitchen', 'Kitchen screen']])];
   if (!views.some(([k]) => k === view)) view = 'now';
-  $('#main').innerHTML = `<div class="stack">${offerAlerts()}<div class="row between">
+  $('#main').innerHTML = `<div class="stack">${shop.demo ? '' : offerAlerts()}<div class="row between">
       <div class="row">${views.map(([k, v]) => `<button data-view="${k}" class="${k === view ? 'primary' : ''}">${v}</button>`).join('')}</div>
       <div class="row">${plan.locked ? '' : `<a class="btn" href="/s/${esc(shop.slug)}?staff=1">Add counter order</a>`}<button data-act="pause">${orders.paused ? 'Resume orders' : 'Pause orders'}</button></div></div>
     ${orders.paused ? '<p class="note warn">Orders are paused. Customers can see the menu but cannot order.</p>' : ''}
@@ -993,7 +1001,7 @@ async function start() {
   }
   frame();
   await refresh();
-  alerts.look().then(() => { redrawAlerts(); if (orders && !fresh().length) alerts.clear(); });
+  if (!shop?.demo) alerts.look().then(() => { redrawAlerts(); if (orders && !fresh().length) alerts.clear(); });
 }
 
 await start();
