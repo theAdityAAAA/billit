@@ -116,3 +116,11 @@ In the admin panel, **Download all data** saves shops, menus, orders and reports
 - Phone number check by OTP. Owners log in with a password, and the Billit team can reset it.
 - Part payment (advance) for cakes.
 - Play Store app.
+
+## Contributing
+
+Help is welcome. [CONTRIBUTING.md](CONTRIBUTING.md) explains how to run Billit, where things are and what to check. Report security problems [privately](SECURITY.md).
+
+## Licence
+
+[MIT](LICENSE)
