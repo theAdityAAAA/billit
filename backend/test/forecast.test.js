@@ -128,6 +128,32 @@ test('a long pause is noted once, and that day is not learned from', async () =>
   await db.run('UPDATE forecast_models SET trained_on=? WHERE shop_id=?', t - 1, id);
   assert.equal(JSON.parse((await owner('GET', '/api/forecast'), await db.get('SELECT result FROM forecast_models WHERE shop_id=?', id)).result).have, 38);      // 40, less a refunded day and this one
 });
+test('one shop that fails does not stop the others, and its owner sees no details', async t => {
+  t.mock.method(console, 'error', () => {});
+  const two = (await db.get("SELECT id FROM shops WHERE name='Other Cafe'")).id;
+  await db.run('UPDATE shops SET extras=1 WHERE id=?', two);
+  await fill(two, 40);
+  await db.run('DELETE FROM forecast_models');
+  await db.run(`ALTER TABLE forecast_models ADD CONSTRAINT broken CHECK (shop_id<>${id})`);
+  const r = await client()('GET', '/api/cron/forecast', undefined, { authorization: 'Bearer ' + SECRET });
+  assert.deepEqual(r.data, { done: 1, failed: 1, left: 0 });
+  assert.deepEqual((await owner('GET', '/api/forecast')).data, { state: 'error' });
+  assert.equal((await owner('GET', '/api/reports')).status, 200);
+  await db.run('ALTER TABLE forecast_models DROP CONSTRAINT broken');
+  assert.equal((await owner('GET', '/api/forecast')).data.state, 'ready');
+});
+test('no address or login gets around the checks', async () => {
+  const two = (await db.get("SELECT id FROM shops WHERE name='Other Cafe'")).id;
+  await db.run("UPDATE orders SET total=99999900 WHERE shop_id=?", two);
+  assert.ok(!JSON.stringify((await owner('GET', `/api/forecast?shop=${two}&id=${two}&shop_id=${two}`)).data).includes('999999'));
+  assert.equal((await owner('GET', '/api/cron/forecast')).status, 401);
+  assert.equal((await client()('GET', '/api/cron/forecast?secret=' + SECRET)).status, 401);
+  for (const secret of ['', 'short']) {
+    process.env.CRON_SECRET = secret;
+    for (const sent of ['Bearer ' + secret, 'Bearer undefined', '']) assert.equal((await client()('GET', '/api/cron/forecast', undefined, { authorization: sent })).status, 401);
+  }
+  process.env.CRON_SECRET = SECRET;
+});
 test('the demo shows a forecast from its sample sales', async () => {
   const v = client();
   assert.equal((await v('POST', '/api/demo', {})).status, 200);
