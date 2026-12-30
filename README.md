@@ -19,6 +19,7 @@ The demo is one sample café shared by everyone. Its orders are made up, no mone
 
 - **Customers:** scan, order, add more to the same table's bill, and see when the food is ready.
 - **Shops:** live order screen with alerts, table bills, staff logins, counter orders, sales reports, and bills for 80 mm and 58 mm printers.
+- **Sales forecast:** our own small model learns each shop's weekdays and trend, tests itself on past weeks, and shows a range for the next 7 days only when it is accurate enough. See `backend/forecast.js`.
 - **Payments:** the shop's own UPI ID, its own Razorpay account, or pay at the counter. Billit never holds the money.
 - **Menus:** type them, paste them, or read them from photos with Claude.
 
@@ -45,7 +46,7 @@ Run the tests with `npm test`.
 |---|---|
 | `frontend/pages` | One HTML file for each page |
 | `frontend/assets` | The browser code, styles and icon. Anyone can download these files, so never put a secret here. |
-| `backend` | The server: `app.js` (all the rules and addresses), `db.js` (database), `menu-reader.js` (menu photos), `gateway.js` (Razorpay), `demo.js` (the public demo shop), `server.js` (starts it) |
+| `backend` | The server: `app.js` (all the rules and addresses), `db.js` (database), `menu-reader.js` (menu photos), `gateway.js` (Razorpay), `demo.js` (the public demo shop), `forecast.js` (the sales model), `server.js` (starts it) |
 | `backend/test`, `backend/scripts` | Tests, and the one-time copy from the old version |
 | `api` | A small file that Vercel needs. It must stay here. |
 | `data` | Private: the local database, admin password and backups. Never upload it. |
@@ -96,6 +97,7 @@ To move data from the old SQLite version into an empty database:
 | `SECRETS_KEY` | Required for Razorpay. A random text of at least 32 characters that locks the shops' Razorpay secrets. Keep a copy: if it changes, every shop must connect again. |
 | `BILLIT_RAZORPAY_KEY_ID`, `BILLIT_RAZORPAY_KEY_SECRET` | The Billit team's own Razorpay keys, for shops' monthly payments. |
 | `BASE_URL` | The permanent address, like `https://billit.example`. QR codes contain it, so set it before printing any. |
+| `CRON_SECRET` | Optional. A random text of at least 16 characters. Lets Vercel train the sales forecasts every night. Without it they are trained when an owner opens Reports. |
 | `ANTHROPIC_API_KEY` | Optional. Turns on menu photos. |
 | `DATABASE_CA` | Only for a database that is not Supabase and uses its own certificate. |
 | `TRUST_PROXY` | `1` on Render and similar hosts. Not needed on Vercel. |

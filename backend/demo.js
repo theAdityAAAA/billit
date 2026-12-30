@@ -14,7 +14,7 @@ const ALLOWED = [/^\/api\/orders\/seen$/, /^\/api\/orders\/[\w-]+\/(status|time)
 export const demoMay = (method, path) => method === 'GET' || method === 'HEAD' || ALLOWED.some(re => re.test(path));
 
 const MIN = 60_000, HOUR = 60 * MIN, DAY = 24 * HOUR, IST = 5.5 * HOUR;
-const FRESH_FOR = 3 * HOUR, DAYS = 28, TABLES = 8, GST = 5;
+const FRESH_FOR = 3 * HOUR, DAYS = 57, TABLES = 8, GST = 5;
 const MENU = [      // category, name, rupees, about it
   ['Hot drinks', 'Masala Chai', 40, 'Ginger, cardamom and full-cream milk'], ['Hot drinks', 'Filter Coffee', 60, ''],
   ['Cold drinks', 'Cold Coffee', 120, 'Thick, with a scoop of ice cream'], ['Cold drinks', 'Fresh Lime Soda', 70, 'Sweet, salted or mixed'],

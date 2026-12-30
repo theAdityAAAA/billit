@@ -126,6 +126,22 @@ const TABLENAMES = `ALTER TABLE shops ADD COLUMN IF NOT EXISTS table_names TEXT 
 const EXTRAS = `ALTER TABLE shops ADD COLUMN IF NOT EXISTS extras INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS kot_seq INTEGER NOT NULL DEFAULT 0;
 UPDATE shops SET extras=1 WHERE self_pay=1 OR table_names<>'' OR kitchen_skip<>'[]'`;      // shops already using them keep them
+// Sales forecasts: each day's sales (days since 1970, India time), what the model learned, and every forecast as it was made,
+// so it can be compared with what happened. Also when a shop was paused, because a day spent paused is not a normal day.
+const FORECASTS = `CREATE TABLE IF NOT EXISTS sales_days (
+  shop_id INTEGER NOT NULL REFERENCES shops(id), day INTEGER NOT NULL, orders INTEGER NOT NULL DEFAULT 0, revenue BIGINT NOT NULL DEFAULT 0,
+  paused_min INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (shop_id, day)
+);
+ALTER TABLE sales_days ENABLE ROW LEVEL SECURITY;
+CREATE TABLE IF NOT EXISTS forecasts (
+  shop_id INTEGER NOT NULL REFERENCES shops(id), made_on INTEGER NOT NULL, for_day INTEGER NOT NULL, revenue BIGINT NOT NULL,
+  low BIGINT NOT NULL, high BIGINT NOT NULL, orders INTEGER NOT NULL, PRIMARY KEY (shop_id, made_on, for_day)
+);
+ALTER TABLE forecasts ENABLE ROW LEVEL SECURITY;
+CREATE TABLE IF NOT EXISTS forecast_models (shop_id INTEGER PRIMARY KEY REFERENCES shops(id), trained_on INTEGER NOT NULL, result TEXT NOT NULL);
+ALTER TABLE forecast_models ENABLE ROW LEVEL SECURITY;
+ALTER TABLE shops ADD COLUMN IF NOT EXISTS paused_at BIGINT;
+UPDATE shops SET paused_at=(EXTRACT(EPOCH FROM now())*1000)::bigint WHERE paused=1`;
 const TABLES = ['shops', 'items', 'orders', 'counters', 'sessions', 'limits', 'reports', 'log', 'photos'];
 
 async function connect() {
@@ -191,7 +207,7 @@ async function open() {
     EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='orders' AND column_name='bill_no') AS billno,
     EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='shops' AND column_name='self_pay') AS selfpay,
     EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='shops' AND column_name='table_names') AS tablenames,
-    EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='orders' AND column_name='kot_seq') AS extras`);
+    EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='orders' AND column_name='kot_seq') AS extras, to_regclass('forecast_models') AS forecasts`);
   if (!rows[0].ok) {
     await conn.tx(async c => {
       await c.query('SELECT pg_advisory_xact_lock(7240115)');      // two servers starting at once must not both create tables
@@ -200,7 +216,7 @@ async function open() {
       for (const t of TABLES) await c.query(`ALTER TABLE ${t} ENABLE ROW LEVEL SECURITY`);
     });
   }
-  for (const [done, changes] of [[rows[0].payments, PAYMENTS], [rows[0].plans, PLANS], [rows[0].alerts, ALERTS], [rows[0].timers, TIMERS], [rows[0].bills, BILLS], [rows[0].looks, LOOKS], [rows[0].staff, STAFF], [rows[0].activity, ACTIVITY], [rows[0].kitchen, KITCHEN], [rows[0].billno, BILLNO], [rows[0].selfpay, SELFPAY], [rows[0].tablenames, TABLENAMES], [rows[0].extras, EXTRAS]]) {
+  for (const [done, changes] of [[rows[0].payments, PAYMENTS], [rows[0].plans, PLANS], [rows[0].alerts, ALERTS], [rows[0].timers, TIMERS], [rows[0].bills, BILLS], [rows[0].looks, LOOKS], [rows[0].staff, STAFF], [rows[0].activity, ACTIVITY], [rows[0].kitchen, KITCHEN], [rows[0].billno, BILLNO], [rows[0].selfpay, SELFPAY], [rows[0].tablenames, TABLENAMES], [rows[0].extras, EXTRAS], [rows[0].forecasts, FORECASTS]]) {
     if (done) continue;
     await conn.tx(async c => {
       await c.query('SELECT pg_advisory_xact_lock(7240115)');

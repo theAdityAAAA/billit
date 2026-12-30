@@ -8,6 +8,8 @@ import { readMenu, ReaderError } from './menu-reader.js';
 import * as gateway from './gateway.js';
 import * as plan from './plan.js';
 import * as push from './push.js';
+import { forecast, AHEAD, WINDOW } from './forecast.js';
+import { specialDay } from './special-days.js';
 import { DEMO, isDemo, isDemoPhone, demoMay, demoShop } from './demo.js';
 
 const FRONTEND = path.join(import.meta.dirname, '..', 'frontend');
@@ -675,7 +677,12 @@ on('GET', '/api/me', async ctx => {
   if (await checkPlan(s.id, 5000)) s = await shopById(s.id);      // someone may have paid and closed the page
   return { me, shop: ownerShop(s), plan: planOf(s), menu: await menuOf(s.id), alertKey: await push.publicKey(), shopUrl: `${base}/s/${s.slug}`, boardUrl: `${base}/board/${s.slug}` };
 });
-on('POST', '/api/pause', async ctx => { await run('UPDATE shops SET paused=? WHERE id=?', ctx.body.paused ? 1 : 0, (await member(ctx)).id); return OK; });
+on('POST', '/api/pause', async ctx => {
+  const s = await member(ctx), now = Date.now();
+  if (ctx.body.paused) await run('UPDATE shops SET paused=1, paused_at=? WHERE id=? AND paused=0', now, s.id);
+  else { await notePause(s, now, null); await run('UPDATE shops SET paused=0, paused_at=NULL WHERE id=?', s.id); }
+  return OK;
+});
 // Which categories are left off kitchen tickets and the kitchen screen. Everything else goes to the kitchen.
 on('PUT', '/api/shop/kitchen', async ctx => {
   const s = await owner(ctx), list = ctx.body.skip;
@@ -1185,6 +1192,78 @@ on('GET', '/api/reports', async ctx => {
   const s = await openOwner(ctx), q = ctx.url.searchParams, day = q.get('day') || istDay(Date.now()), span = Number(q.get('span'));
   if (!/^\d{4}-\d\d-\d\d$/.test(day) || Number.isNaN(dayStart(day))) fail(400, 'Date is not valid');
   return reportFor(s, day, [1, 7, 30].includes(span) ? span : 1);
+});
+// ---------- sales forecast ----------
+// For the shops the Billit team turned extras on for, and the demo. The model itself is in forecast.js.
+const canForecast = s => !!s.extras || isDemo(s);
+const dayNo = ms => Math.floor((ms + 5.5 * HOUR) / DAY), dayText = n => new Date(n * DAY).toISOString().slice(0, 10);
+const LONG_PAUSE = 120;      // minutes. A day paused longer than this is not a normal day, so the model doesn't learn from it.
+
+// Adds the time a shop has been paused to its days, counting only opening hours: many shops stay paused overnight.
+async function notePause(s, now, next) {
+  if (!s.paused || !s.paused_at) return;
+  if (!await get('UPDATE shops SET paused_at=? WHERE id=? AND paused_at=? RETURNING id', next, s.id, s.paused_at)) return;      // noted on another screen
+  const clock = (day, t) => dayStart(day) + Number(t.slice(0, 2)) * HOUR + Number(t.slice(3)) * MIN;
+  for (let n = Math.max(dayNo(s.paused_at), dayNo(now) - WINDOW); n <= dayNo(now); n++) {
+    const day = dayText(n), min = Math.round((Math.min(now, clock(day, s.closes)) - Math.max(s.paused_at, clock(day, s.opens))) / MIN);
+    if (min > 0) await run('INSERT INTO sales_days (shop_id,day,paused_min) VALUES (?,?,?) ON CONFLICT (shop_id, day) DO UPDATE SET paused_min=sales_days.paused_min+excluded.paused_min', s.id, n, min);
+  }
+}
+// Saves the shop's daily sales up to yesterday, trains on them and saves the next 7 days. Safe to run any number of times.
+async function learnShop(s, now = Date.now()) {
+  const today = dayNo(now), saved = await get('SELECT result FROM forecast_models WHERE shop_id=? AND trained_on=?', s.id, today);
+  if (saved) return JSON.parse(saved.result);
+  return tx(async () => {
+    await run('SELECT pg_advisory_xact_lock(7240116, CAST(? AS integer))', s.id);      // one at a time for each shop
+    const last = await get('SELECT trained_on, result FROM forecast_models WHERE shop_id=?', s.id);
+    if (last?.trained_on === today) return JSON.parse(last.result);
+    await notePause(await shopById(s.id), now, now);
+    // Recent days are counted again each time, because a sale can still be undone or refunded, and a missed night is caught up.
+    const from = last ? Math.min(today - 35, last.trained_on - 1) : today - WINDOW, since = from * DAY - 5.5 * HOUR;
+    await run('UPDATE sales_days SET orders=0, revenue=0 WHERE shop_id=? AND day>=?', s.id, from);
+    await run(`INSERT INTO sales_days (shop_id,day,orders,revenue) SELECT shop_id, ((paid_at+19800000)/86400000)::int, COUNT(*)::int, SUM(total)::bigint FROM orders
+      WHERE shop_id=? AND paid_at>=? AND paid_at<? AND status IN ${SALE} GROUP BY 1,2 ON CONFLICT (shop_id, day) DO UPDATE SET orders=excluded.orders, revenue=excluded.revenue`, s.id, since, today * DAY - 5.5 * HOUR);
+    const days = await all('SELECT day, orders, revenue, paused_min FROM sales_days WHERE shop_id=? AND day>=? AND day<? ORDER BY day', s.id, today - WINDOW, today);
+    const out = forecast(days.map(d => ({ ...d, revenue: Number(d.revenue), skip: d.paused_min > LONG_PAUSE })), today);
+    await run('INSERT INTO forecast_models VALUES (?,?,?) ON CONFLICT (shop_id) DO UPDATE SET trained_on=excluded.trained_on, result=excluded.result', s.id, today, JSON.stringify(out));
+    for (const d of out.days || []) await run('INSERT INTO forecasts VALUES (?,?,?,?,?,?,?) ON CONFLICT DO NOTHING', s.id, today, d.day, d.mid, d.low, d.high, d.orders);
+    await run('DELETE FROM forecasts WHERE shop_id=? AND made_on<?', s.id, today - 90);
+    return out;
+  });
+}
+on('GET', '/api/forecast', async ctx => {
+  const s = await openOwner(ctx), today = dayNo(Date.now());
+  if (!canForecast(s)) return { state: 'off' };
+  let f;
+  try { f = await learnShop(s); }      // already done last night, unless the nightly run was missed
+  catch (e) { console.error(`Forecast for shop ${s.id}:`, e); return { state: 'error' }; }
+  if (f.state !== 'ready') return { state: f.state, have: f.have, need: f.need };
+  const [past, before] = await Promise.all([
+    all('SELECT day, revenue FROM sales_days WHERE shop_id=? AND day>=? AND day<? ORDER BY day', s.id, today - 28, today),
+    get(`SELECT COUNT(*)::int AS n, SUM(f.revenue)::bigint AS guess, SUM(COALESCE(d.revenue,0))::bigint AS happened FROM forecasts f
+      LEFT JOIN sales_days d ON d.shop_id=f.shop_id AND d.day=f.for_day WHERE f.shop_id=? AND f.made_on=?`, s.id, today - AHEAD),
+  ]);
+  const sold = new Map(past.map(d => [d.day, Number(d.revenue)]));
+  return {
+    state: 'ready', week: f.week, off: Math.round(f.weekError * 100),
+    days: f.days.map(d => ({ ...d, day: dayText(d.day), special: specialDay(dayText(d.day)) })),
+    past: Array.from({ length: 28 }, (_, i) => ({ day: dayText(today - 28 + i), total: sold.get(today - 28 + i) || 0 })),
+    last: before.n === AHEAD ? { guess: Number(before.guess), happened: Number(before.happened) } : null,
+  };
+});
+// Every night, soon after midnight in India (see vercel.json). Vercel sends the secret. Without one this address is off, and
+// forecasts are worked out when an owner opens Reports. Shops waiting longest go first, so a slow night is finished the next.
+on('GET', '/api/cron/forecast', async ctx => {
+  const secret = process.env.CRON_SECRET || '', sent = String(ctx.req.headers.authorization || '');
+  if (secret.length < 16 || !crypto.timingSafeEqual(Buffer.from(sha(sent)), Buffer.from(sha('Bearer ' + secret)))) fail(401, 'Not allowed');
+  const began = Date.now(), today = dayNo(began);
+  const shops = await all('SELECT s.* FROM shops s LEFT JOIN forecast_models m ON m.shop_id=s.id WHERE s.blocked=0 AND (s.extras=1 OR s.slug=?) AND COALESCE(m.trained_on,0)<? ORDER BY COALESCE(m.trained_on,0), s.id', DEMO.slug, today);
+  let done = 0, failed = 0;
+  for (const s of shops) {
+    if (Date.now() - began > 80_000) break;
+    try { await learnShop(s); done++; } catch (e) { failed++; console.error(`Forecast for shop ${s.id}:`, e); }
+  }
+  return { done, failed, left: shops.length - done - failed };
 });
 on('GET', '/api/qr', async ctx => {
   const s = await openOwner(ctx);

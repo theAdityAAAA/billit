@@ -521,12 +521,56 @@ async function drawReports() {
     ${r.tips.length ? `<div class="note">${r.tips.map(t => `<p>${esc(t)}</p>`).join('')}</div>` : '<p class="soft">Tips appear here after 5 orders.</p>'}
     <div class="stats">${[['Sales', money(r.total)], ['Orders', r.orders], ['Average bill', money(Math.round(r.average / 100) * 100)], ['New customers', r.customers.fresh], ['Returning', r.customers.returning], ['Refunds', money(r.refunds.total)]]
       .map(([k, v]) => `<div class="card"><span class="soft">${k}</span><b class="num">${v}</b></div>`).join('')}</div>
+    <div id="forecast"></div>
     ${table('Top items', list(r.topItems))}${table('Categories', list(r.categories))}
     ${table('Busiest hours', busy.map(([n, h]) => [`${clock(h)} to ${clock((h + 1) % 24)}`, '', `${n} order${n > 1 ? 's' : ''}`]))}
     ${table('Paid by', [['UPI', '', money(r.pay.upi)], ['Cash', '', money(r.pay.cash)], ...(r.pay.own ? [['At your counter', '', money(r.pay.own)]] : [])])}
     <p class="soft">Sales count orders you marked as paid. Customer numbers cover QR orders only and are counted by phone browser, so they are approximate.</p></div>`;
   $('#day').onchange = e => { report.day = e.target.value; drawReports(); };
+  drawForecast();
 }
+
+// ---------- sales forecast ----------
+let guessed = null;      // kept for a few minutes, so changing the report's dates doesn't ask again
+async function drawForecast() {
+  const show = () => { const box = $('#forecast'); if (box && guessed) box.innerHTML = forecastCard(guessed.data); };
+  if (guessed && Date.now() - guessed.at < 5 * 60_000) return show();
+  try { guessed = { at: Date.now(), data: await api('GET', '/api/forecast') }; } catch { return; }      // the report works without it
+  show();
+}
+const dayName = (day, opts) => new Date(day + 'T12:00:00+05:30').toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata', ...opts });
+const near = p => { const step = p >= 1_000_000 ? 10_000 : 1000; return money(Math.round(p / step) * step); };      // a guess to the paisa would look exact
+const between = d => `${near(d.low)} to ${near(d.high)}`;
+function forecastCard(f) {
+  const card = html => `<div class="card stack"><h2>Sales forecast</h2>${html}</div>`;
+  if (f.state === 'off') return '';
+  if (f.state === 'error') return card('<p class="soft">The forecast is not available right now. Please look again later.</p>');
+  if (f.state === 'collecting') return card(`<p><b>${f.have} of ${f.need} days collected.</b></p><progress max="${f.need}" value="${f.have}" aria-label="Days of sales collected"></progress>
+    <p class="soft">Billit is learning how your shop sells. After ${f.need} days with sales you will see what to expect for the next 7 days. Enter every order, also cash and walk-ins, or the forecast will be too low.</p>`);
+  if (f.state === 'quiet') return card('<p class="soft">There were no sales in the last 10 days, so next week cannot be forecast. It comes back when you take orders again.</p>');
+  if (f.state === 'learning') return card('<p><b>Still learning your sales.</b></p><p class="soft">We test the forecast on your past days every night. It is not accurate enough to show you yet.</p>');
+  const [today, next] = f.days, best = f.days.reduce((a, b) => (b.mid > a.mid ? b : a)), top = Math.max(...f.past.map(d => d.total), ...f.days.map(d => d.high)) || 1;
+  const pc = v => (v / top * 100).toFixed(1), full = { weekday: 'short', day: 'numeric', month: 'short' };
+  const say = d => (d.shut ? 'Usually closed' : between(d));
+  const bar = (d, i) => {
+    const old = d.total !== undefined, text = `${dayName(d.day, full)}: ${old ? (d.total ? money(d.total) : 'no sales') : say(d).toLowerCase() === 'usually closed' ? 'usually closed' : `forecast ${say(d)}`}`;
+    return `<button type="button" class="fbar ${old ? '' : 'next'}" data-fbar="${esc(text)}" aria-label="${esc(text)}" title="${esc(text)}"><i style="height:${pc(old ? d.total : d.mid)}%"></i>${old || d.shut ? '' : `<s style="bottom:${pc(d.low)}%;height:${pc(d.high - d.low)}%"></s>`}</button>`;
+  };
+  return card(`<div class="stats"><div><span class="soft">Today</span><b class="num small">${say(today)}</b></div><div><span class="soft">Tomorrow</span><b class="num small">${say(next)}</b></div>
+      <div><span class="soft">Next 7 days</span><b class="num small">${between(f.week)}</b></div></div>
+    <p>Your best day should be <b>${dayName(best.day, { weekday: 'long' })}</b>, with about ${best.orders} orders.</p>
+    <figure class="fchart"><figcaption class="soft"><span class="key"></span>Sales, last 4 weeks <span class="key next"></span>Forecast, with its range</figcaption>
+      <div class="ftop soft num">${near(top)}</div><div class="fbars">${f.past.map(bar).join('')}${f.days.map(bar).join('')}</div>
+      <div class="row between soft"><span>${dayName(f.past[0].day, { day: 'numeric', month: 'short' })}</span><span>${dayName(f.days.at(-1).day, { day: 'numeric', month: 'short' })}</span></div>
+      <p class="soft center" id="fsay" aria-live="polite">Tap a bar to see its day.</p></figure>
+    <table><tr class="soft"><td>Day</td><td class="r">Sales</td><td class="r">Orders</td></tr>${f.days.map(d => `<tr><td>${dayName(d.day, full)}${d.special ? ` <span class="tag warn">${esc(d.special)}</span>` : ''}</td><td class="r num" style="white-space:nowrap">${say(d)}</td><td class="r num">${d.shut ? '' : d.orders}</td></tr>`).join('')}</table>
+    ${f.days.some(d => d.special) ? '<p class="note warn">Sales can be very different on a festival or holiday. The forecast does not know about them yet.</p>' : ''}
+    ${f.last ? `<p>A week ago we expected ${near(f.last.guess)} for these 7 days. You sold <b>${money(f.last.happened)}</b>.</p>` : ''}
+    <details><summary>Last 4 weeks as a list</summary><table>${f.past.map(d => `<tr><td>${dayName(d.day, full)}</td><td class="r num">${d.total ? money(d.total) : 'No sales'}</td></tr>`).join('')}</table></details>
+    <p class="soft">${shop.demo ? '<b>Sample data.</b> ' : ''}An estimate from the orders in Billit. When tested on your own past weeks it was ${f.off}% off in a typical week. Please don't use it alone for big decisions.</p>`);
+}
+document.addEventListener('click', e => { const b = e.target.closest?.('[data-fbar]'); if (b) $('#fsay').textContent = b.dataset.fbar; });
+document.addEventListener('pointerover', e => { const b = e.target.closest?.('[data-fbar]'); if (b) $('#fsay').textContent = b.dataset.fbar; });
 
 // ---------- shop settings ----------
 const gatewayCard = s => `<form id="gateway" class="card stack"><h2>Automatic payment check</h2>${s.gateway
@@ -992,6 +1036,7 @@ document.addEventListener('change', async e => {
 });
 
 async function start() {
+  guessed = null;
   staffList = [];
   try { await reload(); }
   catch (e) {
